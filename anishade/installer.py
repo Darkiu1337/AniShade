@@ -516,6 +516,13 @@ def install(
                 last_plugins_js_path = result.plugins_js_path
                 installed_plugin_paths.append(result.plugin_path)
                 log(tr("installer.rpgm_plugin_installed", path=result.plugin_path))
+                if result.disabled_incompatible:
+                    log(
+                        tr(
+                            "installer.rpgm_disabled_incompatible",
+                            names=", ".join(result.disabled_incompatible),
+                        )
+                    )
             elif result.warning and not plugins_js_missing_warned:
                 plugins_js_missing_warned = True
                 warnings.append(result.warning)
@@ -947,6 +954,13 @@ def set_rpgmaker_plugin(
         setattr(game, attr_name, True)
         store.save_games()
         log(tr("installer.plugin_enabled", file=spec.filename, path=result.plugins_js_path))
+        if result.disabled_incompatible:
+            log(
+                tr(
+                    "installer.rpgm_disabled_incompatible",
+                    names=", ".join(result.disabled_incompatible),
+                )
+            )
         return result.plugin_path
 
     # Disable / remove plugin

@@ -582,6 +582,9 @@ _EN: dict[str, str] = {
     "installer.preset_backed_up": "In-game edited preset was backed up.",
     "installer.launcher_warn": "Warning: could not create the .bat launcher ({error}).",
     "installer.rpgm_plugin_installed": "RPG Maker plugin installed: {path}.",
+    "installer.rpgm_disabled_incompatible": (
+        "Disabled incompatible MV plugin(s) on RPG Maker MZ: {names} (breaks saving)."
+    ),
     "installer.warning_prefix": "Warning: {warning}",
     "installer.rpgm_plugin_removed": "RPG Maker plugin removed: {files}.",
     "installer.urm_installed": "Universal Ren'Py Mod {version} installed at {path}.",
@@ -1324,6 +1327,9 @@ _PT_BR: dict[str, str] = {
     "installer.preset_backed_up": "Preset editado no jogo foi salvo em backup.",
     "installer.launcher_warn": "Aviso: não foi possível criar o launcher .bat ({error}).",
     "installer.rpgm_plugin_installed": "Plugin RPG Maker instalado: {path}.",
+    "installer.rpgm_disabled_incompatible": (
+        "Plugin(s) MV incompatível(is) desativado(s) no RPG Maker MZ: {names} (causa erro ao salvar)."
+    ),
     "installer.warning_prefix": "Aviso: {warning}",
     "installer.rpgm_plugin_removed": "Plugin RPG Maker removido: {files}.",
     "installer.urm_installed": "Universal Ren'Py Mod {version} instalado em {path}.",

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import winapi
@@ -571,6 +571,33 @@ SAVE_SLOTS_100_SOURCE = r"""/*:
             return Math.max(base, minimum);
         };
     }
+
+    // Defensive guard for RPG Maker MZ: legacy MV save-slot plugins (such as
+    // CustomizeMaxSaveFile.js) set `DataManager._globalInfo = null` inside
+    // `saveGlobalInfo`, which crashes MZ after saving when anything calls
+    // `DataManager.isAnySavefileExists()` (`this._globalInfo.some(...)`).
+    if (isMzEngine() && typeof DataManager !== "undefined" && DataManager) {
+        if (typeof DataManager.saveGlobalInfo === "function") {
+            var _DataManager_saveGlobalInfo = DataManager.saveGlobalInfo;
+            DataManager.saveGlobalInfo = function() {
+                var prevInfo = Array.isArray(this._globalInfo) ? this._globalInfo : null;
+                var result = _DataManager_saveGlobalInfo.apply(this, arguments);
+                if (prevInfo && !Array.isArray(this._globalInfo)) {
+                    this._globalInfo = prevInfo;
+                }
+                return result;
+            };
+        }
+        if (typeof DataManager.isAnySavefileExists === "function") {
+            var _DataManager_isAnySavefileExists = DataManager.isAnySavefileExists;
+            DataManager.isAnySavefileExists = function() {
+                if (!Array.isArray(this._globalInfo)) {
+                    return false;
+                }
+                return _DataManager_isAnySavefileExists.apply(this, arguments);
+            };
+        }
+    }
 })();
 """
 
@@ -620,6 +647,7 @@ class PluginInstallResult:
     plugins_js_sha256: str = ""
     plugins_js_backup: str = ""
     warning: str = ""
+    disabled_incompatible: list[str] = field(default_factory=list)
 
     def to_manifest(self) -> dict:
         return {
@@ -926,6 +954,113 @@ def unregister_plugin_in_text(text: str, name: str = PLUGIN_NAME) -> str:
             text = text[:start] + text[remove_end:]
 
 
+def disable_plugin_in_text(text: str, name: str) -> str:
+    """Return `plugins.js` text with all enabled entries matching `name` set to `status: false`."""
+    span = _find_plugins_array(text)
+    if span is None:
+        return text
+    open_idx, close_idx = span
+    elements = _scan_array_elements(text, open_idx, close_idx)
+    if not elements:
+        return text
+
+    parts: list[str] = []
+    cursor = 0
+    for start, end in elements:
+        element_text = text[start:end]
+        entry_name, status = _element_meta(element_text)
+        if entry_name == name and status:
+            parts.append(text[cursor:start])
+            try:
+                parsed = json.loads(element_text)
+                if isinstance(parsed, dict):
+                    parsed["status"] = False
+                    replaced = json.dumps(parsed, ensure_ascii=False, separators=(",", ":"))
+                else:
+                    replaced = _STATUS_RE.sub(lambda m: m.group(0)[: -len(m.group(1))] + "false", element_text, count=1)
+            except ValueError:
+                replaced = _STATUS_RE.sub(lambda m: m.group(0)[: -len(m.group(1))] + "false", element_text, count=1)
+            parts.append(replaced)
+            cursor = end
+    if cursor == 0:
+        return text
+    parts.append(text[cursor:])
+    return "".join(parts)
+
+
+_TARGET_MZ_RE = re.compile(r"@target\b[^\r\n]*\bMZ\b", re.I)
+_SAVE_GLOBAL_INFO_OVERRIDE_RE = re.compile(r"\bDataManager\s*\.\s*saveGlobalInfo\s*=")
+_GLOBAL_INFO_NULL_RE = re.compile(r"\b(?:this|DataManager)\s*\.\s*_globalInfo\s*=\s*null\b")
+_MAX_SCAN_PLUGIN_BYTES = 2 * 1024 * 1024
+
+
+def is_mz_js_dir(js_dir: Path) -> bool:
+    """Return True when `js_dir` belongs to an RPG Maker MZ game."""
+    return (js_dir / "rmmz_managers.js").is_file() or (js_dir / "rmmz_core.js").is_file()
+
+
+def _is_incompatible_mv_global_info_plugin(plugin_file: Path) -> bool:
+    """Detect legacy RPG Maker MV save plugins that wipe `DataManager._globalInfo = null`
+    inside `DataManager.saveGlobalInfo` (e.g. Triacontane's CustomizeMaxSaveFile.js),
+    which crashes RPG Maker MZ on save when `isAnySavefileExists()` runs."""
+    try:
+        if not plugin_file.is_file() or plugin_file.stat().st_size > _MAX_SCAN_PLUGIN_BYTES:
+            return False
+        raw = plugin_file.read_bytes()
+    except OSError:
+        return False
+
+    try:
+        src = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        src = raw.decode("cp932", errors="ignore")
+
+    if _TARGET_MZ_RE.search(src):
+        return False
+    return bool(_SAVE_GLOBAL_INFO_OVERRIDE_RE.search(src) and _GLOBAL_INFO_NULL_RE.search(src))
+
+
+def disable_incompatible_mz_plugins(js_dir: Path, text: str) -> tuple[str, list[str]]:
+    """Disable enabled MV-only plugins that null `DataManager._globalInfo` on RPG Maker MZ."""
+    if not is_mz_js_dir(js_dir):
+        return text, []
+
+    span = _find_plugins_array(text)
+    if span is None:
+        return text, []
+
+    plugins_dir = js_dir / "plugins"
+    if not plugins_dir.is_dir():
+        return text, []
+    try:
+        plugins_root = plugins_dir.resolve()
+    except OSError:
+        return text, []
+
+    enabled_names: list[str] = []
+    seen: set[str] = set()
+    for start, end in _scan_array_elements(text, *span):
+        entry_name, status = _element_meta(text[start:end])
+        if not entry_name or not status or entry_name in ALL_MANAGED_NAMES or entry_name in seen:
+            continue
+        seen.add(entry_name)
+        enabled_names.append(entry_name)
+
+    disabled: list[str] = []
+    for entry_name in enabled_names:
+        try:
+            candidate = (plugins_dir / f"{entry_name}.js").resolve()
+        except OSError:
+            continue
+        if plugins_root not in candidate.parents:
+            continue
+        if _is_incompatible_mv_global_info_plugin(candidate):
+            text = disable_plugin_in_text(text, entry_name)
+            disabled.append(entry_name)
+
+    return text, disabled
+
+
 # ---------------------------------------------------------------------------
 # directory discovery
 # ---------------------------------------------------------------------------
@@ -1044,6 +1179,7 @@ def install_plugin(
         plugins_js_backup = backup_fn(plugins_js, "plugins.js") or ""
 
     updated_text = register_plugin_in_text(text, name=spec.name, description=spec.description)
+    updated_text, disabled_incompatible = disable_incompatible_mz_plugins(js_dir, updated_text)
     updated_bytes = (b"\xef\xbb\xbf" if has_bom and encoding == "utf-8" else b"") + updated_text.encode(encoding)
 
     plugin_bytes = spec.source.encode("utf-8")
@@ -1058,6 +1194,7 @@ def install_plugin(
         plugins_js_path=_rel(plugins_js, game_dir),
         plugins_js_sha256=winapi.sha256_bytes(updated_bytes),
         plugins_js_backup=plugins_js_backup,
+        disabled_incompatible=disabled_incompatible,
     )
 
 
