@@ -915,6 +915,7 @@ init 1100 python in anishade_tb:
     )
 
     _snapshots = {}
+    _snapshots_ready = False
     _available_fonts = [("", "Game Default", "default")]
     _ui_font = "DejaVuSans.ttf"
     _initialized = False
@@ -1497,43 +1498,107 @@ init 1100 python in anishade_tb:
         except Exception:
             pass
 
-    def apply_styles():
-        if not _initialized:
-            return
+    _TRACKED_STYLES = (
+        "window",
+        "say_window",
+        "nvl_window",
+        "namebox",
+        "say_dialogue",
+        "say_thought",
+        "nvl_dialogue",
+        "nvl_thought",
+        "say_label",
+        "namebox_label",
+        "nvl_label",
+    )
 
-        # Step 1: Losslessly restore all snapshotted styles to the game's original definitions.
-        restored = {}
-        for name, snap in _snapshots.items():
-            restored[name] = _restore_style(snap)
+    def _styles_ready():
+        try:
+            g = _rp_mod("renpy.game")
+            if g is not None and hasattr(g, "after_init") and (not g.after_init):
+                return False
+        except Exception:
+            pass
+        # Also verify that Ren'Py's translation/style blocks have populated core styles
+        # (in Ren'Py 7/8, `style window:` in screens.rpy executes during init_translation(),
+        # AFTER all `init` blocks finish).
+        try:
+            if _style_exists("window"):
+                win_props = getattr(store.style.window, "properties", None)
+                if isinstance(win_props, (_RAW_LIST, tuple)) and len(win_props) > 0:
+                    return True
+            if _style_exists("say_dialogue"):
+                dlg_props = getattr(store.style.say_dialogue, "properties", None)
+                if isinstance(dlg_props, (_RAW_LIST, tuple)) and len(dlg_props) > 0:
+                    return True
+        except Exception:
+            pass
+        return False
 
-        # Step 2: Apply user overrides only when enabled and not comparing original.
-        if _overrides_enabled():
-            for name in ("say_dialogue", "say_thought", "nvl_dialogue", "nvl_thought"):
-                if name in restored:
-                    _apply_text_style(restored[name], _snapshots[name], is_speaker=False)
-
-            for name in ("say_label", "namebox_label", "nvl_label"):
-                if name in restored:
-                    _apply_text_style(restored[name], _snapshots[name], is_speaker=True)
-
-            # Apply textbox background/offset to say_window (if defined) and window (and nvl_window).
-            win_targets = []
-            if "say_window" in restored:
-                win_targets.append("say_window")
-            if "window" in restored:
-                win_targets.append("window")
-            if "nvl_window" in restored:
-                win_targets.append("nvl_window")
-            for name in win_targets:
-                _apply_window_style(restored[name], _snapshots[name], is_namebox=False)
-
-            if "namebox" in restored:
-                _apply_window_style(restored["namebox"], _snapshots["namebox"], is_namebox=True)
-
+    def _ensure_snapshots(force=False):
+        global _snapshots_ready
+        if _snapshots_ready and (not force):
+            return True
+        if not _styles_ready():
+            return False
+        _snapshots.clear()
         try:
             store.style.rebuild()
         except Exception:
             pass
+        for style_name in _TRACKED_STYLES:
+            snap = _snapshot_style(style_name)
+            if snap is not None:
+                _snapshots[style_name] = snap
+        _snapshots_ready = bool(_snapshots)
+        return _snapshots_ready
+
+    def _on_language_changed():
+        global _snapshots_ready
+        _snapshots.clear()
+        _snapshots_ready = False
+        apply_styles()
+
+    def apply_styles():
+        if not _initialized:
+            return
+
+        # Lazily capture original styles AFTER Ren'Py's init_translation() has
+        # populated screens.rpy style blocks (window yalign/ysize, say_dialogue xpos/ypos).
+        if _ensure_snapshots():
+            # Step 1: Losslessly restore all snapshotted styles to the game's original definitions.
+            restored = {}
+            for name, snap in _snapshots.items():
+                restored[name] = _restore_style(snap)
+
+            # Step 2: Apply user overrides only when enabled and not comparing original.
+            if _overrides_enabled():
+                for name in ("say_dialogue", "say_thought", "nvl_dialogue", "nvl_thought"):
+                    if name in restored:
+                        _apply_text_style(restored[name], _snapshots[name], is_speaker=False)
+
+                for name in ("say_label", "namebox_label", "nvl_label"):
+                    if name in restored:
+                        _apply_text_style(restored[name], _snapshots[name], is_speaker=True)
+
+                # Apply textbox background/offset to say_window (if defined) and window (and nvl_window).
+                win_targets = []
+                if "say_window" in restored:
+                    win_targets.append("say_window")
+                if "window" in restored:
+                    win_targets.append("window")
+                if "nvl_window" in restored:
+                    win_targets.append("nvl_window")
+                for name in win_targets:
+                    _apply_window_style(restored[name], _snapshots[name], is_namebox=False)
+
+                if "namebox" in restored:
+                    _apply_window_style(restored["namebox"], _snapshots["namebox"], is_namebox=True)
+
+            try:
+                store.style.rebuild()
+            except Exception:
+                pass
 
         # Step 3: Also patch any currently active say/nvl screen widgets immediately
         # so inline screen overrides (like background "gui/textbox.png") update live!
@@ -1708,6 +1773,7 @@ init 1100 python in anishade_tb:
             show_sample = renpy.get_screen("say") is None
         except Exception:
             show_sample = True
+        apply_styles()
         renpy.show_screen(SCREEN_NAME)
         renpy.restart_interaction()
 
@@ -1743,6 +1809,9 @@ init 1100 python in anishade_tb:
 
     def sc(px):
         return max(1, int(round(float(px) * ui_scale())))
+
+    def col_w(total_w, cols, gap):
+        return max(16, int((int(total_w) - int(gap) * (int(cols) - 1)) // int(cols)))
 
     class _AniShadeBarValue(store.BarValue):
         def __init__(self, opt_name, min_val, max_val, step=1, as_float=False, sentinel=None):
@@ -1789,30 +1858,9 @@ init 1100 python in anishade_tb:
         _available_fonts = _discover_fonts()
         _existing_game_keys = _detect_runtime_existing_settings()
 
-        # Build styles before snapshotting so inherited values (size, background,
-        # color, etc.) resolve accurately at init time.
-        try:
-            store.style.rebuild()
-        except Exception:
-            pass
-
-        for style_name in (
-            "window",
-            "say_window",
-            "nvl_window",
-            "namebox",
-            "say_dialogue",
-            "say_thought",
-            "nvl_dialogue",
-            "nvl_thought",
-            "say_label",
-            "namebox_label",
-            "nvl_label",
-        ):
-            snap = _snapshot_style(style_name)
-            if snap is not None:
-                _snapshots[style_name] = snap
-
+        # NOTE: Do NOT snapshot or modify named styles (window, say_dialogue, etc.)
+        # during init! In Ren'Py 7/8, `style window:` blocks in screens.rpy execute
+        # later inside init_translation(). Snapshotting happens lazily after init.
         _initialized = True
         _install_screen_hook()
         _install_hotkey()
@@ -1830,7 +1878,7 @@ init 1100 python in anishade_tb:
         except Exception:
             pass
 
-        # Ensure styles stay synced after loading saves or starting a new game.
+        # Ensure styles stay synced after loading saves, starting a game, or changing language.
         try:
             if apply_styles not in store.config.after_load_callbacks:
                 store.config.after_load_callbacks.append(apply_styles)
@@ -1841,8 +1889,12 @@ init 1100 python in anishade_tb:
                 store.config.start_callbacks.append(apply_styles)
         except Exception:
             pass
-
-        apply_styles()
+        try:
+            cbs = getattr(store.config, "change_language_callbacks", None)
+            if cbs is not None and _on_language_changed not in cbs:
+                cbs.append(_on_language_changed)
+        except Exception:
+            pass
 
     init_plugin()
 
@@ -1919,11 +1971,21 @@ screen anishade_textbox_editor():
     key "anishade_textbox_toggle" action Function(anishade_tb.close_editor)
 
     $ _sc = anishade_tb.sc
+    $ _cw = anishade_tb.col_w
     $ _dock = anishade_tb.get_opt("dock")
     $ _panel_xalign = 0.985 if _dock == "right" else 0.015
-    $ _panel_w = max(_sc(560), int(config.screen_width * 0.36))
-    $ _panel_w = min(_panel_w, int(config.screen_width * 0.88))
-    $ _vp_h = max(_sc(340), int(config.screen_height * 0.48))
+    $ _panel_w = min(max(_sc(540), int(config.screen_width * 0.30)), int(config.screen_width * 0.88))
+    $ _pad_x = _sc(14)
+    $ _inner_w = _panel_w - _pad_x * 2
+    $ _vp_h = min(max(_sc(340), int(config.screen_height * 0.48)), int(config.screen_height * 0.56))
+    $ _content_w = _panel_w - _sc(36)
+    $ _card_pad = _sc(10)
+    $ _card_w = _content_w - _card_pad * 2
+    $ _sm_btn = _sc(34)
+    $ _rst_btn = _sc(48)
+    $ _gap = _sc(6)
+    $ _bar_w_4 = max(_sc(80), _card_w - (_sm_btn * 2) - _rst_btn - (_gap * 3))
+    $ _bar_w_3 = max(_sc(80), _card_w - (_sm_btn * 2) - (_gap * 2))
     $ _tab = anishade_tb.active_tab
     $ _enabled = bool(anishade_tb.get_opt("enabled"))
     $ _comparing = bool(anishade_tb.comparing_original)
@@ -1948,11 +2010,11 @@ screen anishade_textbox_editor():
             style "anishade_tb_header"
             xalign _panel_xalign
             yalign 0.025
-            xpadding _sc(14)
+            xpadding _sc(12)
             ypadding _sc(8)
             hbox:
                 spacing _sc(8)
-                text "Textbox Editor" style "anishade_tb_text" yalign 0.5
+                text "Textbox Editor" style "anishade_tb_text" size _sc(16) yalign 0.5
                 textbutton ("Original" if _comparing else "Compare"):
                     style "anishade_tb_btn"
                     text_style "anishade_tb_btn_text"
@@ -1972,93 +2034,95 @@ screen anishade_textbox_editor():
             xalign _panel_xalign
             yalign 0.025
             xsize _panel_w
-            padding (_sc(0), _sc(0))
+            padding (0, 0)
 
             vbox:
+                xsize _panel_w
                 spacing 0
 
-                # Top bar: title + live inspection controls
+                # Top bar: title + live inspection toolbar on its own clean row
                 frame:
                     style "anishade_tb_header"
-                    xfill True
-                    xpadding _sc(14)
+                    xsize _panel_w
+                    xpadding _pad_x
                     ypadding _sc(10)
-                    hbox:
-                        xfill True
-                        spacing _sc(6)
-                        vbox:
-                            spacing _sc(1)
-                            text "AniShade Textbox Editor" style "anishade_tb_text"
-                            text ("Hotkey: " + anishade_tb.current_hotkey_label()) style "anishade_tb_muted" size _sc(13)
+                    vbox:
+                        xsize _inner_w
+                        spacing _sc(8)
+                        fixed:
+                            xsize _inner_w
+                            ysize _sc(24)
+                            text "AniShade Textbox Editor" style "anishade_tb_text" size _sc(18) xalign 0.0 yalign 0.5
+                            text anishade_tb.current_hotkey_label() style "anishade_tb_muted" size _sc(13) xalign 1.0 yalign 0.5
+                        $ _tb_w = _cw(_inner_w, 5, _sc(5))
                         hbox:
-                            xalign 1.0
-                            yalign 0.5
+                            xsize _inner_w
                             spacing _sc(5)
-                            textbutton ("<" if _dock == "right" else ">"):
+                            textbutton ("Dock L" if _dock == "right" else "Dock R"):
                                 style "anishade_tb_btn"
                                 text_style "anishade_tb_btn_text"
+                                xsize _tb_w
+                                ysize _sc(30)
                                 action Function(anishade_tb.toggle_dock)
                             textbutton "Peek":
                                 style "anishade_tb_btn"
                                 text_style "anishade_tb_btn_text"
+                                xsize _tb_w
+                                ysize _sc(30)
                                 action Function(anishade_tb.toggle_minimized)
                             textbutton "Sample":
                                 style "anishade_tb_btn"
                                 text_style "anishade_tb_btn_text"
+                                xsize _tb_w
+                                ysize _sc(30)
                                 selected anishade_tb.show_sample
                                 action Function(anishade_tb.toggle_sample)
-                            textbutton ("Original" if _comparing else "Compare"):
+                            textbutton ("Orig" if _comparing else "Compare"):
                                 style "anishade_tb_btn"
                                 text_style "anishade_tb_btn_text"
+                                xsize _tb_w
+                                ysize _sc(30)
                                 selected _comparing
                                 action Function(anishade_tb.toggle_compare)
-                            textbutton "X":
+                            textbutton "Close":
                                 style "anishade_tb_btn"
                                 text_style "anishade_tb_btn_text"
+                                xsize _tb_w
+                                ysize _sc(30)
                                 action Function(anishade_tb.close_editor)
 
                 # Optional notice if the game itself appears to store built-in textbox settings
                 if _existing:
                     frame:
                         style "anishade_tb_card"
-                        xfill True
-                        xpadding _sc(14)
+                        xsize _panel_w
+                        xpadding _pad_x
                         ypadding _sc(6)
                         text ("Note: game persistent keys detected (" + ", ".join(_existing) + ").") style "anishade_tb_muted" color "#ffd166" size _sc(13)
 
-                # Tab bar
-                hbox:
-                    xfill True
-                    spacing _sc(2)
-                    textbutton "Text & Font":
-                        style "anishade_tb_tab"
-                        text_style "anishade_tb_tab_text"
-                        xfill True
-                        selected (_tab == "text")
-                        action Function(anishade_tb.set_tab, "text")
-                    textbutton "Shadow":
-                        style "anishade_tb_tab"
-                        text_style "anishade_tb_tab_text"
-                        xfill True
-                        selected (_tab == "shadow")
-                        action Function(anishade_tb.set_tab, "shadow")
-                    textbutton "Box":
-                        style "anishade_tb_tab"
-                        text_style "anishade_tb_tab_text"
-                        xfill True
-                        selected (_tab == "box")
-                        action Function(anishade_tb.set_tab, "box")
-                    textbutton "Presets":
-                        style "anishade_tb_tab"
-                        text_style "anishade_tb_tab_text"
-                        xfill True
-                        selected (_tab == "presets")
-                        action Function(anishade_tb.set_tab, "presets")
+                # Tab bar (4 equal columns)
+                frame:
+                    style "anishade_tb_header"
+                    xsize _panel_w
+                    xpadding _pad_x
+                    ypadding _sc(6)
+                    $ _tab_w = _cw(_inner_w, 4, _sc(4))
+                    hbox:
+                        xsize _inner_w
+                        spacing _sc(4)
+                        for _tk, _tl in (("text", "Text"), ("shadow", "Shadow"), ("box", "Box"), ("presets", "Presets")):
+                            textbutton _tl:
+                                style "anishade_tb_tab"
+                                text_style "anishade_tb_tab_text"
+                                xsize _tab_w
+                                ysize _sc(34)
+                                selected (_tab == _tk)
+                                action Function(anishade_tb.set_tab, _tk)
 
                 # Scrollable tab body
                 viewport:
                     id "anishade_tb_vp"
-                    xfill True
+                    xsize _panel_w
                     ysize _vp_h
                     scrollbars "vertical"
                     mousewheel True
@@ -2069,10 +2133,9 @@ screen anishade_textbox_editor():
                     vscrollbar_xsize _sc(8)
 
                     vbox:
-                        xfill True
+                        xpos _pad_x
+                        xsize _content_w
                         spacing _sc(10)
-                        xpos _sc(14)
-                        xsize (_panel_w - _sc(38))
 
                         null height _sc(4)
 
@@ -2083,19 +2146,20 @@ screen anishade_textbox_editor():
                             # Font picker
                             frame:
                                 style "anishade_tb_card"
-                                xfill True
-                                padding (_sc(10), _sc(8))
+                                xsize _content_w
+                                padding (_card_pad, _sc(8))
                                 vbox:
-                                    xfill True
+                                    xsize _card_w
                                     spacing _sc(6)
-                                    hbox:
-                                        xfill True
-                                        text "Font Family" style "anishade_tb_text" size _sc(16)
-                                        text anishade_tb.current_font_label() style "anishade_tb_muted" xalign 1.0 size _sc(14)
+                                    fixed:
+                                        xsize _card_w
+                                        ysize _sc(22)
+                                        text "Font Family" style "anishade_tb_text" size _sc(15) xalign 0.0 yalign 0.5
+                                        text anishade_tb.current_font_label() style "anishade_tb_muted" size _sc(13) xalign 1.0 yalign 0.5
                                     $ _cur_font = anishade_tb.get_opt("font")
                                     viewport:
-                                        xfill True
-                                        ysize _sc(118)
+                                        xsize _card_w
+                                        ysize _sc(132)
                                         scrollbars "vertical"
                                         mousewheel True
                                         draggable True
@@ -2104,13 +2168,14 @@ screen anishade_textbox_editor():
                                         vscrollbar_hover_thumb Solid("#6c8cff")
                                         vscrollbar_xsize _sc(8)
                                         vbox:
-                                            xfill True
-                                            spacing _sc(3)
+                                            xsize (_card_w - _sc(14))
+                                            spacing _sc(4)
                                             for _fpath, _flabel, _fgrp in anishade_tb.get_fonts():
                                                 textbutton _flabel:
                                                     style "anishade_tb_btn"
                                                     text_style "anishade_tb_btn_text"
-                                                    xfill True
+                                                    xsize (_card_w - _sc(14))
+                                                    ysize _sc(30)
                                                     text_xalign 0.0
                                                     selected (_cur_font == _fpath)
                                                     action Function(anishade_tb.set_opt, "font", _fpath)
@@ -2119,121 +2184,149 @@ screen anishade_textbox_editor():
                             $ _sz = int(anishade_tb.get_opt("size_offset"))
                             frame:
                                 style "anishade_tb_card"
-                                xfill True
-                                padding (_sc(10), _sc(8))
+                                xsize _content_w
+                                padding (_card_pad, _sc(8))
                                 vbox:
-                                    xfill True
-                                    spacing _sc(5)
+                                    xsize _card_w
+                                    spacing _sc(6)
+                                    fixed:
+                                        xsize _card_w
+                                        ysize _sc(22)
+                                        text "Font Size Offset" style "anishade_tb_text" size _sc(15) xalign 0.0 yalign 0.5
+                                        text ("Default" if _sz == 0 else ("%+d px" % _sz)) style "anishade_tb_muted" size _sc(14) xalign 1.0 yalign 0.5
                                     hbox:
-                                        xfill True
-                                        text "Font Size Offset" style "anishade_tb_text" size _sc(16)
-                                        text (("Default" if _sz == 0 else ("%+d px" % _sz))) style "anishade_tb_muted" xalign 1.0 size _sc(15)
-                                    hbox:
-                                        xfill True
-                                        spacing _sc(6)
+                                        xsize _card_w
+                                        spacing _gap
                                         textbutton "-":
                                             style "anishade_tb_btn"
                                             text_style "anishade_tb_btn_text"
+                                            xsize _sm_btn
+                                            ysize _sc(28)
                                             action Function(anishade_tb.step_opt, "size_offset", -1, -12, 24)
                                         bar:
+                                            style "anishade_tb_bar"
                                             value anishade_tb.bar_value("size_offset", -12, 24, 1)
-                                            xfill True
+                                            xsize _bar_w_4
+                                            ysize _sc(16)
                                             yalign 0.5
                                         textbutton "+":
                                             style "anishade_tb_btn"
                                             text_style "anishade_tb_btn_text"
+                                            xsize _sm_btn
+                                            ysize _sc(28)
                                             action Function(anishade_tb.step_opt, "size_offset", 1, -12, 24)
                                         textbutton "0":
                                             style "anishade_tb_btn"
                                             text_style "anishade_tb_btn_text"
+                                            xsize _rst_btn
+                                            ysize _sc(28)
                                             action Function(anishade_tb.set_opt, "size_offset", 0)
 
                             # Text color & opacity
                             $ _tcol = anishade_tb.get_opt("text_color")
                             $ _talpha = int(anishade_tb.get_opt("text_alpha"))
+                            $ _sw_w = _cw(_card_w, 3, _sc(5))
                             frame:
                                 style "anishade_tb_card"
-                                xfill True
-                                padding (_sc(10), _sc(8))
+                                xsize _content_w
+                                padding (_card_pad, _sc(8))
                                 vbox:
-                                    xfill True
+                                    xsize _card_w
                                     spacing _sc(6)
+                                    fixed:
+                                        xsize _card_w
+                                        ysize _sc(22)
+                                        text "Text Color" style "anishade_tb_text" size _sc(15) xalign 0.0 yalign 0.5
+                                        text (_tcol if _tcol else "Game Default") style "anishade_tb_muted" size _sc(13) xalign 1.0 yalign 0.5
                                     hbox:
-                                        xfill True
-                                        text "Text Color" style "anishade_tb_text" size _sc(16)
-                                        text (_tcol if _tcol else "Game Default") style "anishade_tb_muted" xalign 1.0 size _sc(14)
-                                    hbox:
+                                        xsize _card_w
                                         box_wrap True
-                                        spacing _sc(4)
+                                        spacing _sc(5)
+                                        box_wrap_spacing _sc(5)
                                         for _hex, _cname in anishade_tb.TEXT_COLOR_PRESETS:
                                             textbutton _cname:
                                                 style "anishade_tb_btn"
                                                 text_style "anishade_tb_btn_text"
+                                                xsize _sw_w
+                                                ysize _sc(28)
                                                 selected (_tcol == _hex)
                                                 action Function(anishade_tb.set_opt, "text_color", _hex)
 
+                                    fixed:
+                                        xsize _card_w
+                                        ysize _sc(22)
+                                        text "Text Opacity" style "anishade_tb_muted" size _sc(14) xalign 0.0 yalign 0.5
+                                        text ("%d%%" % _talpha) style "anishade_tb_muted" size _sc(14) xalign 1.0 yalign 0.5
                                     hbox:
-                                        xfill True
-                                        text "Text Opacity" style "anishade_tb_muted" size _sc(15)
-                                        text ("%d%%" % _talpha) style "anishade_tb_muted" xalign 1.0 size _sc(15)
-                                    hbox:
-                                        xfill True
-                                        spacing _sc(6)
+                                        xsize _card_w
+                                        spacing _gap
                                         textbutton "-":
                                             style "anishade_tb_btn"
                                             text_style "anishade_tb_btn_text"
+                                            xsize _sm_btn
+                                            ysize _sc(28)
                                             action Function(anishade_tb.step_opt, "text_alpha", -5, 30, 100)
                                         bar:
+                                            style "anishade_tb_bar"
                                             value anishade_tb.bar_value("text_alpha", 30, 100, 1)
-                                            xfill True
+                                            xsize _bar_w_3
+                                            ysize _sc(16)
                                             yalign 0.5
                                         textbutton "+":
                                             style "anishade_tb_btn"
                                             text_style "anishade_tb_btn_text"
+                                            xsize _sm_btn
+                                            ysize _sc(28)
                                             action Function(anishade_tb.step_opt, "text_alpha", 5, 30, 100)
 
                             # Bold / Italic / Alignment
                             $ _bold = anishade_tb.get_opt("bold")
                             $ _italic = anishade_tb.get_opt("italic")
                             $ _align = anishade_tb.get_opt("text_align")
+                            $ _lbl_w = _sc(64)
+                            $ _seg3_w = _cw(_card_w - _lbl_w - _sc(6), 3, _sc(4))
+                            $ _seg4_w = _cw(_card_w - _lbl_w - _sc(6), 4, _sc(4))
                             frame:
                                 style "anishade_tb_card"
-                                xfill True
-                                padding (_sc(10), _sc(8))
+                                xsize _content_w
+                                padding (_card_pad, _sc(8))
                                 vbox:
-                                    xfill True
+                                    xsize _card_w
                                     spacing _sc(6)
                                     hbox:
-                                        xfill True
+                                        xsize _card_w
                                         spacing _sc(4)
-                                        text "Bold" style "anishade_tb_muted" size _sc(15) yalign 0.5 xsize _sc(72)
+                                        text "Bold" style "anishade_tb_muted" size _sc(14) xsize _lbl_w yalign 0.5
                                         for _mk, _ml in (("default", "Default"), ("on", "On"), ("off", "Off")):
                                             textbutton _ml:
                                                 style "anishade_tb_btn"
                                                 text_style "anishade_tb_btn_text"
-                                                xfill True
+                                                xsize _seg3_w
+                                                ysize _sc(28)
                                                 selected (_bold == _mk)
                                                 action Function(anishade_tb.set_opt, "bold", _mk)
                                     hbox:
-                                        xfill True
+                                        xsize _card_w
                                         spacing _sc(4)
-                                        text "Italic" style "anishade_tb_muted" size _sc(15) yalign 0.5 xsize _sc(72)
+                                        text "Italic" style "anishade_tb_muted" size _sc(14) xsize _lbl_w yalign 0.5
                                         for _mk, _ml in (("default", "Default"), ("on", "On"), ("off", "Off")):
                                             textbutton _ml:
                                                 style "anishade_tb_btn"
                                                 text_style "anishade_tb_btn_text"
-                                                xfill True
+                                                xsize _seg3_w
+                                                ysize _sc(28)
                                                 selected (_italic == _mk)
                                                 action Function(anishade_tb.set_opt, "italic", _mk)
                                     hbox:
-                                        xfill True
+                                        xsize _card_w
                                         spacing _sc(4)
-                                        text "Align" style "anishade_tb_muted" size _sc(15) yalign 0.5 xsize _sc(72)
-                                        for _ak, _al in (("default", "Def"), ("left", "Left"), ("center", "Center"), ("right", "Right")):
+                                        text "Align" style "anishade_tb_muted" size _sc(14) xsize _lbl_w yalign 0.5
+                                        for _ak, _al in (("default", "Def"), ("left", "Left"), ("center", "Mid"), ("right", "Right")):
                                             textbutton _al:
                                                 style "anishade_tb_btn"
                                                 text_style "anishade_tb_btn_text"
-                                                xfill True
+                                                xsize _seg4_w
+                                                ysize _sc(28)
                                                 selected (_align == _ak)
                                                 action Function(anishade_tb.set_opt, "text_align", _ak)
 
@@ -2242,57 +2335,75 @@ screen anishade_textbox_editor():
                             $ _kern = float(anishade_tb.get_opt("kerning"))
                             frame:
                                 style "anishade_tb_card"
-                                xfill True
-                                padding (_sc(10), _sc(8))
+                                xsize _content_w
+                                padding (_card_pad, _sc(8))
                                 vbox:
-                                    xfill True
-                                    spacing _sc(5)
+                                    xsize _card_w
+                                    spacing _sc(6)
+                                    fixed:
+                                        xsize _card_w
+                                        ysize _sc(22)
+                                        text "Line Spacing" style "anishade_tb_muted" size _sc(14) xalign 0.0 yalign 0.5
+                                        text ("Default" if _ls == -999 else ("%+d px" % _ls)) style "anishade_tb_muted" size _sc(14) xalign 1.0 yalign 0.5
                                     hbox:
-                                        xfill True
-                                        text "Line Spacing" style "anishade_tb_muted" size _sc(15)
-                                        text ("Default" if _ls == -999 else ("%+d px" % _ls)) style "anishade_tb_muted" xalign 1.0 size _sc(15)
-                                    hbox:
-                                        xfill True
-                                        spacing _sc(6)
+                                        xsize _card_w
+                                        spacing _gap
                                         textbutton "-":
                                             style "anishade_tb_btn"
                                             text_style "anishade_tb_btn_text"
+                                            xsize _sm_btn
+                                            ysize _sc(28)
                                             action Function(anishade_tb.step_opt, "line_spacing", -1, -6, 24)
                                         bar:
+                                            style "anishade_tb_bar"
                                             value anishade_tb.bar_value("line_spacing", -6, 24, 1, False, -999)
-                                            xfill True
+                                            xsize _bar_w_4
+                                            ysize _sc(16)
                                             yalign 0.5
                                         textbutton "+":
                                             style "anishade_tb_btn"
                                             text_style "anishade_tb_btn_text"
+                                            xsize _sm_btn
+                                            ysize _sc(28)
                                             action Function(anishade_tb.step_opt, "line_spacing", 1, -6, 24)
                                         textbutton "Def":
                                             style "anishade_tb_btn"
                                             text_style "anishade_tb_btn_text"
+                                            xsize _rst_btn
+                                            ysize _sc(28)
                                             action Function(anishade_tb.set_opt, "line_spacing", -999)
 
+                                    fixed:
+                                        xsize _card_w
+                                        ysize _sc(22)
+                                        text "Letter Spacing" style "anishade_tb_muted" size _sc(14) xalign 0.0 yalign 0.5
+                                        text ("Default" if _kern <= -900.0 else ("%+.1f px" % _kern)) style "anishade_tb_muted" size _sc(14) xalign 1.0 yalign 0.5
                                     hbox:
-                                        xfill True
-                                        text "Letter Spacing" style "anishade_tb_muted" size _sc(15)
-                                        text ("Default" if _kern <= -900.0 else ("%+.1f px" % _kern)) style "anishade_tb_muted" xalign 1.0 size _sc(15)
-                                    hbox:
-                                        xfill True
-                                        spacing _sc(6)
+                                        xsize _card_w
+                                        spacing _gap
                                         textbutton "-":
                                             style "anishade_tb_btn"
                                             text_style "anishade_tb_btn_text"
+                                            xsize _sm_btn
+                                            ysize _sc(28)
                                             action Function(anishade_tb.step_opt, "kerning", -0.5, -2.0, 6.0, True)
                                         bar:
+                                            style "anishade_tb_bar"
                                             value anishade_tb.bar_value("kerning", -2.0, 6.0, 0.5, True, -999.0)
-                                            xfill True
+                                            xsize _bar_w_4
+                                            ysize _sc(16)
                                             yalign 0.5
                                         textbutton "+":
                                             style "anishade_tb_btn"
                                             text_style "anishade_tb_btn_text"
+                                            xsize _sm_btn
+                                            ysize _sc(28)
                                             action Function(anishade_tb.step_opt, "kerning", 0.5, -2.0, 6.0, True)
                                         textbutton "Def":
                                             style "anishade_tb_btn"
                                             text_style "anishade_tb_btn_text"
+                                            xsize _rst_btn
+                                            ysize _sc(28)
                                             action Function(anishade_tb.set_opt, "kerning", -999.0)
 
                         # ====================================================
@@ -2302,65 +2413,86 @@ screen anishade_textbox_editor():
                             $ _osize = int(anishade_tb.get_opt("outline_size"))
                             $ _ocol = anishade_tb.get_opt("outline_color")
                             $ _oalpha = int(anishade_tb.get_opt("outline_alpha"))
+                            $ _sw_w = _cw(_card_w, 3, _sc(5))
                             frame:
                                 style "anishade_tb_card"
-                                xfill True
-                                padding (_sc(10), _sc(8))
+                                xsize _content_w
+                                padding (_card_pad, _sc(8))
                                 vbox:
-                                    xfill True
+                                    xsize _card_w
                                     spacing _sc(6)
+                                    fixed:
+                                        xsize _card_w
+                                        ysize _sc(22)
+                                        text "Text Outline" style "anishade_tb_text" size _sc(15) xalign 0.0 yalign 0.5
+                                        text ("Game Default" if _osize < 0 else ("Off" if _osize == 0 else ("%d px" % _osize))) style "anishade_tb_muted" size _sc(14) xalign 1.0 yalign 0.5
                                     hbox:
-                                        xfill True
-                                        text "Text Outline" style "anishade_tb_text" size _sc(16)
-                                        text ("Game Default" if _osize < 0 else ("Off" if _osize == 0 else ("%d px" % _osize))) style "anishade_tb_muted" xalign 1.0 size _sc(15)
-                                    hbox:
-                                        xfill True
-                                        spacing _sc(6)
+                                        xsize _card_w
+                                        spacing _gap
                                         textbutton "-":
                                             style "anishade_tb_btn"
                                             text_style "anishade_tb_btn_text"
+                                            xsize _sm_btn
+                                            ysize _sc(28)
                                             action Function(anishade_tb.step_opt, "outline_size", -1, 0, 8)
                                         bar:
+                                            style "anishade_tb_bar"
                                             value anishade_tb.bar_value("outline_size", 0, 8, 1, False, -1)
-                                            xfill True
+                                            xsize _bar_w_4
+                                            ysize _sc(16)
                                             yalign 0.5
                                         textbutton "+":
                                             style "anishade_tb_btn"
                                             text_style "anishade_tb_btn_text"
+                                            xsize _sm_btn
+                                            ysize _sc(28)
                                             action Function(anishade_tb.step_opt, "outline_size", 1, 0, 8)
                                         textbutton "Def":
                                             style "anishade_tb_btn"
                                             text_style "anishade_tb_btn_text"
+                                            xsize _rst_btn
+                                            ysize _sc(28)
                                             action Function(anishade_tb.set_opt, "outline_size", -1)
 
                                     hbox:
+                                        xsize _card_w
                                         box_wrap True
-                                        spacing _sc(4)
+                                        spacing _sc(5)
+                                        box_wrap_spacing _sc(5)
                                         for _hex, _cname in anishade_tb.OUTLINE_COLOR_PRESETS:
                                             textbutton _cname:
                                                 style "anishade_tb_btn"
                                                 text_style "anishade_tb_btn_text"
+                                                xsize _sw_w
+                                                ysize _sc(28)
                                                 selected (_ocol == _hex)
                                                 action Function(anishade_tb.set_opt, "outline_color", _hex)
 
+                                    fixed:
+                                        xsize _card_w
+                                        ysize _sc(22)
+                                        text "Outline Opacity" style "anishade_tb_muted" size _sc(14) xalign 0.0 yalign 0.5
+                                        text ("%d%%" % _oalpha) style "anishade_tb_muted" size _sc(14) xalign 1.0 yalign 0.5
                                     hbox:
-                                        xfill True
-                                        text "Outline Opacity" style "anishade_tb_muted" size _sc(15)
-                                        text ("%d%%" % _oalpha) style "anishade_tb_muted" xalign 1.0 size _sc(15)
-                                    hbox:
-                                        xfill True
-                                        spacing _sc(6)
+                                        xsize _card_w
+                                        spacing _gap
                                         textbutton "-":
                                             style "anishade_tb_btn"
                                             text_style "anishade_tb_btn_text"
+                                            xsize _sm_btn
+                                            ysize _sc(28)
                                             action Function(anishade_tb.step_opt, "outline_alpha", -5, 10, 100)
                                         bar:
+                                            style "anishade_tb_bar"
                                             value anishade_tb.bar_value("outline_alpha", 10, 100, 1)
-                                            xfill True
+                                            xsize _bar_w_3
+                                            ysize _sc(16)
                                             yalign 0.5
                                         textbutton "+":
                                             style "anishade_tb_btn"
                                             text_style "anishade_tb_btn_text"
+                                            xsize _sm_btn
+                                            ysize _sc(28)
                                             action Function(anishade_tb.step_opt, "outline_alpha", 5, 10, 100)
 
                             # Drop shadow controls
@@ -2370,100 +2502,128 @@ screen anishade_textbox_editor():
                             $ _scol = anishade_tb.get_opt("shadow_color")
                             $ _salpha = int(anishade_tb.get_opt("shadow_alpha"))
                             $ _ssoft = bool(anishade_tb.get_opt("shadow_soft"))
+                            $ _m3_w = _cw(_card_w, 3, _sc(5))
                             frame:
                                 style "anishade_tb_card"
-                                xfill True
-                                padding (_sc(10), _sc(8))
+                                xsize _content_w
+                                padding (_card_pad, _sc(8))
                                 vbox:
-                                    xfill True
+                                    xsize _card_w
                                     spacing _sc(6)
-                                    text "Drop Shadow" style "anishade_tb_text" size _sc(16)
+                                    text "Drop Shadow" style "anishade_tb_text" size _sc(15)
                                     hbox:
-                                        xfill True
-                                        spacing _sc(4)
+                                        xsize _card_w
+                                        spacing _sc(5)
                                         for _mk, _ml in (("default", "Default"), ("off", "Off"), ("on", "On")):
                                             textbutton _ml:
                                                 style "anishade_tb_btn"
                                                 text_style "anishade_tb_btn_text"
-                                                xfill True
+                                                xsize _m3_w
+                                                ysize _sc(28)
                                                 selected (_smode == _mk)
                                                 action Function(anishade_tb.set_opt, "shadow_mode", _mk)
 
                                     if _smode == "on":
+                                        fixed:
+                                            xsize _card_w
+                                            ysize _sc(22)
+                                            text "Shadow Offset X" style "anishade_tb_muted" size _sc(14) xalign 0.0 yalign 0.5
+                                            text ("%+d px" % _sx) style "anishade_tb_muted" size _sc(14) xalign 1.0 yalign 0.5
                                         hbox:
-                                            xfill True
-                                            text "Shadow Offset X" style "anishade_tb_muted" size _sc(15)
-                                            text ("%+d px" % _sx) style "anishade_tb_muted" xalign 1.0 size _sc(15)
-                                        hbox:
-                                            xfill True
-                                            spacing _sc(6)
+                                            xsize _card_w
+                                            spacing _gap
                                             textbutton "-":
                                                 style "anishade_tb_btn"
                                                 text_style "anishade_tb_btn_text"
+                                                xsize _sm_btn
+                                                ysize _sc(28)
                                                 action Function(anishade_tb.step_opt, "shadow_x", -1, -8, 10)
                                             bar:
+                                                style "anishade_tb_bar"
                                                 value anishade_tb.bar_value("shadow_x", -8, 10, 1)
-                                                xfill True
+                                                xsize _bar_w_3
+                                                ysize _sc(16)
                                                 yalign 0.5
                                             textbutton "+":
                                                 style "anishade_tb_btn"
                                                 text_style "anishade_tb_btn_text"
+                                                xsize _sm_btn
+                                                ysize _sc(28)
                                                 action Function(anishade_tb.step_opt, "shadow_x", 1, -8, 10)
 
+                                        fixed:
+                                            xsize _card_w
+                                            ysize _sc(22)
+                                            text "Shadow Offset Y" style "anishade_tb_muted" size _sc(14) xalign 0.0 yalign 0.5
+                                            text ("%+d px" % _sy) style "anishade_tb_muted" size _sc(14) xalign 1.0 yalign 0.5
                                         hbox:
-                                            xfill True
-                                            text "Shadow Offset Y" style "anishade_tb_muted" size _sc(15)
-                                            text ("%+d px" % _sy) style "anishade_tb_muted" xalign 1.0 size _sc(15)
-                                        hbox:
-                                            xfill True
-                                            spacing _sc(6)
+                                            xsize _card_w
+                                            spacing _gap
                                             textbutton "-":
                                                 style "anishade_tb_btn"
                                                 text_style "anishade_tb_btn_text"
+                                                xsize _sm_btn
+                                                ysize _sc(28)
                                                 action Function(anishade_tb.step_opt, "shadow_y", -1, -8, 10)
                                             bar:
+                                                style "anishade_tb_bar"
                                                 value anishade_tb.bar_value("shadow_y", -8, 10, 1)
-                                                xfill True
+                                                xsize _bar_w_3
+                                                ysize _sc(16)
                                                 yalign 0.5
                                             textbutton "+":
                                                 style "anishade_tb_btn"
                                                 text_style "anishade_tb_btn_text"
+                                                xsize _sm_btn
+                                                ysize _sc(28)
                                                 action Function(anishade_tb.step_opt, "shadow_y", 1, -8, 10)
 
+                                        fixed:
+                                            xsize _card_w
+                                            ysize _sc(22)
+                                            text "Shadow Opacity" style "anishade_tb_muted" size _sc(14) xalign 0.0 yalign 0.5
+                                            text ("%d%%" % _salpha) style "anishade_tb_muted" size _sc(14) xalign 1.0 yalign 0.5
                                         hbox:
-                                            xfill True
-                                            text "Shadow Opacity" style "anishade_tb_muted" size _sc(15)
-                                            text ("%d%%" % _salpha) style "anishade_tb_muted" xalign 1.0 size _sc(15)
-                                        hbox:
-                                            xfill True
-                                            spacing _sc(6)
+                                            xsize _card_w
+                                            spacing _gap
                                             textbutton "-":
                                                 style "anishade_tb_btn"
                                                 text_style "anishade_tb_btn_text"
+                                                xsize _sm_btn
+                                                ysize _sc(28)
                                                 action Function(anishade_tb.step_opt, "shadow_alpha", -5, 10, 100)
                                             bar:
+                                                style "anishade_tb_bar"
                                                 value anishade_tb.bar_value("shadow_alpha", 10, 100, 1)
-                                                xfill True
+                                                xsize _bar_w_3
+                                                ysize _sc(16)
                                                 yalign 0.5
                                             textbutton "+":
                                                 style "anishade_tb_btn"
                                                 text_style "anishade_tb_btn_text"
+                                                xsize _sm_btn
+                                                ysize _sc(28)
                                                 action Function(anishade_tb.step_opt, "shadow_alpha", 5, 10, 100)
 
                                         hbox:
+                                            xsize _card_w
                                             box_wrap True
-                                            spacing _sc(4)
+                                            spacing _sc(5)
+                                            box_wrap_spacing _sc(5)
                                             for _hex, _cname in anishade_tb.OUTLINE_COLOR_PRESETS:
                                                 textbutton _cname:
                                                     style "anishade_tb_btn"
                                                     text_style "anishade_tb_btn_text"
+                                                    xsize _sw_w
+                                                    ysize _sc(28)
                                                     selected (_scol == _hex)
                                                     action Function(anishade_tb.set_opt, "shadow_color", _hex)
 
                                         textbutton ("Soft Shadow: ON" if _ssoft else "Soft Shadow: OFF"):
                                             style "anishade_tb_btn"
                                             text_style "anishade_tb_btn_text"
-                                            xfill True
+                                            xsize _card_w
+                                            ysize _sc(30)
                                             selected _ssoft
                                             action Function(anishade_tb.set_opt, "shadow_soft", not _ssoft)
 
@@ -2475,62 +2635,76 @@ screen anishade_textbox_editor():
                             $ _balpha = int(anishade_tb.get_opt("box_alpha"))
                             $ _bcol = anishade_tb.get_opt("box_color")
                             $ _btint = bool(anishade_tb.get_opt("box_tint"))
+                            $ _m3_w = _cw(_card_w, 3, _sc(5))
                             frame:
                                 style "anishade_tb_card"
-                                xfill True
-                                padding (_sc(10), _sc(8))
+                                xsize _content_w
+                                padding (_card_pad, _sc(8))
                                 vbox:
-                                    xfill True
+                                    xsize _card_w
                                     spacing _sc(6)
-                                    text "Textbox Background" style "anishade_tb_text" size _sc(16)
+                                    text "Textbox Background" style "anishade_tb_text" size _sc(15)
                                     hbox:
-                                        xfill True
-                                        spacing _sc(4)
+                                        xsize _card_w
+                                        spacing _sc(5)
                                         for _mk, _ml in (("default", "Game Art"), ("solid", "Clean Solid"), ("hidden", "No Box")):
                                             textbutton _ml:
                                                 style "anishade_tb_btn"
                                                 text_style "anishade_tb_btn_text"
-                                                xfill True
+                                                xsize _m3_w
+                                                ysize _sc(28)
                                                 selected (_bmode == _mk)
                                                 action Function(anishade_tb.set_opt, "box_mode", _mk)
 
                                     if _bmode != "hidden":
+                                        fixed:
+                                            xsize _card_w
+                                            ysize _sc(22)
+                                            text "Box Opacity" style "anishade_tb_muted" size _sc(14) xalign 0.0 yalign 0.5
+                                            text ("%d%%" % _balpha) style "anishade_tb_muted" size _sc(14) xalign 1.0 yalign 0.5
                                         hbox:
-                                            xfill True
-                                            text "Box Opacity" style "anishade_tb_muted" size _sc(15)
-                                            text ("%d%%" % _balpha) style "anishade_tb_muted" xalign 1.0 size _sc(15)
-                                        hbox:
-                                            xfill True
-                                            spacing _sc(6)
+                                            xsize _card_w
+                                            spacing _gap
                                             textbutton "-":
                                                 style "anishade_tb_btn"
                                                 text_style "anishade_tb_btn_text"
+                                                xsize _sm_btn
+                                                ysize _sc(28)
                                                 action Function(anishade_tb.step_opt, "box_alpha", -5, 0, 100)
                                             bar:
+                                                style "anishade_tb_bar"
                                                 value anishade_tb.bar_value("box_alpha", 0, 100, 1)
-                                                xfill True
+                                                xsize _bar_w_3
+                                                ysize _sc(16)
                                                 yalign 0.5
                                             textbutton "+":
                                                 style "anishade_tb_btn"
                                                 text_style "anishade_tb_btn_text"
+                                                xsize _sm_btn
+                                                ysize _sc(28)
                                                 action Function(anishade_tb.step_opt, "box_alpha", 5, 0, 100)
 
                                         if _bmode == "default" and anishade_tb.supports_tint():
                                             textbutton ("Tint Original Box: ON" if _btint else "Tint Original Box: OFF"):
                                                 style "anishade_tb_btn"
                                                 text_style "anishade_tb_btn_text"
-                                                xfill True
+                                                xsize _card_w
+                                                ysize _sc(30)
                                                 selected _btint
                                                 action Function(anishade_tb.set_opt, "box_tint", not _btint)
 
                                         if _bmode == "solid" or (_bmode == "default" and _btint and anishade_tb.supports_tint()):
                                             hbox:
+                                                xsize _card_w
                                                 box_wrap True
-                                                spacing _sc(4)
+                                                spacing _sc(5)
+                                                box_wrap_spacing _sc(5)
                                                 for _hex, _cname in anishade_tb.BOX_COLOR_PRESETS:
                                                     textbutton _cname:
                                                         style "anishade_tb_btn"
                                                         text_style "anishade_tb_btn_text"
+                                                        xsize _m3_w
+                                                        ysize _sc(28)
                                                         selected (_bcol == _hex)
                                                         action Function(anishade_tb.set_opt, "box_color", _hex)
 
@@ -2540,82 +2714,109 @@ screen anishade_textbox_editor():
                             $ _ty = int(anishade_tb.get_opt("text_yoffset"))
                             frame:
                                 style "anishade_tb_card"
-                                xfill True
-                                padding (_sc(10), _sc(8))
+                                xsize _content_w
+                                padding (_card_pad, _sc(8))
                                 vbox:
-                                    xfill True
-                                    spacing _sc(5)
-                                    text "Position & Inset" style "anishade_tb_text" size _sc(16)
+                                    xsize _card_w
+                                    spacing _sc(6)
+                                    text "Position & Inset" style "anishade_tb_text" size _sc(15)
+                                    fixed:
+                                        xsize _card_w
+                                        ysize _sc(22)
+                                        text "Box Vertical Shift" style "anishade_tb_muted" size _sc(14) xalign 0.0 yalign 0.5
+                                        text ("%+d px" % _by) style "anishade_tb_muted" size _sc(14) xalign 1.0 yalign 0.5
                                     hbox:
-                                        xfill True
-                                        text "Box Vertical Shift" style "anishade_tb_muted" size _sc(15)
-                                        text ("%+d px" % _by) style "anishade_tb_muted" xalign 1.0 size _sc(15)
-                                    hbox:
-                                        xfill True
-                                        spacing _sc(6)
+                                        xsize _card_w
+                                        spacing _gap
                                         textbutton "-":
                                             style "anishade_tb_btn"
                                             text_style "anishade_tb_btn_text"
+                                            xsize _sm_btn
+                                            ysize _sc(28)
                                             action Function(anishade_tb.step_opt, "box_yoffset", -10, -200, 120)
                                         bar:
+                                            style "anishade_tb_bar"
                                             value anishade_tb.bar_value("box_yoffset", -200, 120, 2)
-                                            xfill True
+                                            xsize _bar_w_4
+                                            ysize _sc(16)
                                             yalign 0.5
                                         textbutton "+":
                                             style "anishade_tb_btn"
                                             text_style "anishade_tb_btn_text"
+                                            xsize _sm_btn
+                                            ysize _sc(28)
                                             action Function(anishade_tb.step_opt, "box_yoffset", 10, -200, 120)
                                         textbutton "0":
                                             style "anishade_tb_btn"
                                             text_style "anishade_tb_btn_text"
+                                            xsize _rst_btn
+                                            ysize _sc(28)
                                             action Function(anishade_tb.set_opt, "box_yoffset", 0)
 
+                                    fixed:
+                                        xsize _card_w
+                                        ysize _sc(22)
+                                        text "Text Vertical Shift" style "anishade_tb_muted" size _sc(14) xalign 0.0 yalign 0.5
+                                        text ("%+d px" % _ty) style "anishade_tb_muted" size _sc(14) xalign 1.0 yalign 0.5
                                     hbox:
-                                        xfill True
-                                        text "Text Vertical Shift" style "anishade_tb_muted" size _sc(15)
-                                        text ("%+d px" % _ty) style "anishade_tb_muted" xalign 1.0 size _sc(15)
-                                    hbox:
-                                        xfill True
-                                        spacing _sc(6)
+                                        xsize _card_w
+                                        spacing _gap
                                         textbutton "-":
                                             style "anishade_tb_btn"
                                             text_style "anishade_tb_btn_text"
+                                            xsize _sm_btn
+                                            ysize _sc(28)
                                             action Function(anishade_tb.step_opt, "text_yoffset", -2, -60, 60)
                                         bar:
+                                            style "anishade_tb_bar"
                                             value anishade_tb.bar_value("text_yoffset", -60, 60, 1)
-                                            xfill True
+                                            xsize _bar_w_4
+                                            ysize _sc(16)
                                             yalign 0.5
                                         textbutton "+":
                                             style "anishade_tb_btn"
                                             text_style "anishade_tb_btn_text"
+                                            xsize _sm_btn
+                                            ysize _sc(28)
                                             action Function(anishade_tb.step_opt, "text_yoffset", 2, -60, 60)
                                         textbutton "0":
                                             style "anishade_tb_btn"
                                             text_style "anishade_tb_btn_text"
+                                            xsize _rst_btn
+                                            ysize _sc(28)
                                             action Function(anishade_tb.set_opt, "text_yoffset", 0)
 
+                                    fixed:
+                                        xsize _card_w
+                                        ysize _sc(22)
+                                        text "Text Horizontal Shift" style "anishade_tb_muted" size _sc(14) xalign 0.0 yalign 0.5
+                                        text ("%+d px" % _tx) style "anishade_tb_muted" size _sc(14) xalign 1.0 yalign 0.5
                                     hbox:
-                                        xfill True
-                                        text "Text Horizontal Shift" style "anishade_tb_muted" size _sc(15)
-                                        text ("%+d px" % _tx) style "anishade_tb_muted" xalign 1.0 size _sc(15)
-                                    hbox:
-                                        xfill True
-                                        spacing _sc(6)
+                                        xsize _card_w
+                                        spacing _gap
                                         textbutton "-":
                                             style "anishade_tb_btn"
                                             text_style "anishade_tb_btn_text"
+                                            xsize _sm_btn
+                                            ysize _sc(28)
                                             action Function(anishade_tb.step_opt, "text_xoffset", -4, -120, 120)
                                         bar:
+                                            style "anishade_tb_bar"
                                             value anishade_tb.bar_value("text_xoffset", -120, 120, 2)
-                                            xfill True
+                                            xsize _bar_w_4
+                                            ysize _sc(16)
                                             yalign 0.5
                                         textbutton "+":
                                             style "anishade_tb_btn"
                                             text_style "anishade_tb_btn_text"
+                                            xsize _sm_btn
+                                            ysize _sc(28)
                                             action Function(anishade_tb.step_opt, "text_xoffset", 4, -120, 120)
                                         textbutton "0":
                                             style "anishade_tb_btn"
                                             text_style "anishade_tb_btn_text"
+                                            xsize _rst_btn
+                                            ysize _sc(28)
                                             action Function(anishade_tb.set_opt, "text_xoffset", 0)
 
                             # Namebox / Speaker settings
@@ -2624,67 +2825,81 @@ screen anishade_textbox_editor():
                             $ _nfont = bool(anishade_tb.get_opt("name_follow_font"))
                             $ _nout = bool(anishade_tb.get_opt("name_follow_outline"))
                             $ _nsz = int(anishade_tb.get_opt("name_size_offset"))
+                            $ _m2_w = _cw(_card_w, 2, _sc(6))
                             frame:
                                 style "anishade_tb_card"
-                                xfill True
-                                padding (_sc(10), _sc(8))
+                                xsize _content_w
+                                padding (_card_pad, _sc(8))
                                 vbox:
-                                    xfill True
+                                    xsize _card_w
                                     spacing _sc(6)
-                                    text "Speaker Name & Namebox" style "anishade_tb_text" size _sc(16)
+                                    text "Speaker Name & Namebox" style "anishade_tb_text" size _sc(15)
                                     hbox:
-                                        xfill True
-                                        spacing _sc(4)
+                                        xsize _card_w
+                                        spacing _sc(5)
                                         for _mk, _ml in (("follow", "Follow Box"), ("custom", "Custom"), ("hidden", "No Box")):
                                             textbutton _ml:
                                                 style "anishade_tb_btn"
                                                 text_style "anishade_tb_btn_text"
-                                                xfill True
+                                                xsize _m3_w
+                                                ysize _sc(28)
                                                 selected (_nbmode == _mk)
                                                 action Function(anishade_tb.set_opt, "namebox_mode", _mk)
 
                                     if _nbmode == "custom":
-                                        hbox:
-                                            xfill True
-                                            text "Namebox Opacity" style "anishade_tb_muted" size _sc(15)
-                                            text ("%d%%" % _nbalpha) style "anishade_tb_muted" xalign 1.0 size _sc(15)
+                                        fixed:
+                                            xsize _card_w
+                                            ysize _sc(22)
+                                            text "Namebox Opacity" style "anishade_tb_muted" size _sc(14) xalign 0.0 yalign 0.5
+                                            text ("%d%%" % _nbalpha) style "anishade_tb_muted" size _sc(14) xalign 1.0 yalign 0.5
                                         bar:
+                                            style "anishade_tb_bar"
                                             value anishade_tb.bar_value("namebox_alpha", 0, 100, 1)
-                                            xfill True
+                                            xsize _card_w
+                                            ysize _sc(16)
 
+                                    fixed:
+                                        xsize _card_w
+                                        ysize _sc(22)
+                                        text "Speaker Size Offset" style "anishade_tb_muted" size _sc(14) xalign 0.0 yalign 0.5
+                                        text ("Default" if _nsz == 0 else ("%+d px" % _nsz)) style "anishade_tb_muted" size _sc(14) xalign 1.0 yalign 0.5
                                     hbox:
-                                        xfill True
-                                        text "Speaker Size Offset" style "anishade_tb_muted" size _sc(15)
-                                        text ("Default" if _nsz == 0 else ("%+d px" % _nsz)) style "anishade_tb_muted" xalign 1.0 size _sc(15)
-                                    hbox:
-                                        xfill True
-                                        spacing _sc(6)
+                                        xsize _card_w
+                                        spacing _gap
                                         textbutton "-":
                                             style "anishade_tb_btn"
                                             text_style "anishade_tb_btn_text"
+                                            xsize _sm_btn
+                                            ysize _sc(28)
                                             action Function(anishade_tb.step_opt, "name_size_offset", -1, -8, 16)
                                         bar:
+                                            style "anishade_tb_bar"
                                             value anishade_tb.bar_value("name_size_offset", -8, 16, 1)
-                                            xfill True
+                                            xsize _bar_w_3
+                                            ysize _sc(16)
                                             yalign 0.5
                                         textbutton "+":
                                             style "anishade_tb_btn"
                                             text_style "anishade_tb_btn_text"
+                                            xsize _sm_btn
+                                            ysize _sc(28)
                                             action Function(anishade_tb.step_opt, "name_size_offset", 1, -8, 16)
 
                                     hbox:
-                                        xfill True
-                                        spacing _sc(4)
+                                        xsize _card_w
+                                        spacing _sc(6)
                                         textbutton ("Sync Font: ON" if _nfont else "Sync Font: OFF"):
                                             style "anishade_tb_btn"
                                             text_style "anishade_tb_btn_text"
-                                            xfill True
+                                            xsize _m2_w
+                                            ysize _sc(28)
                                             selected _nfont
                                             action Function(anishade_tb.set_opt, "name_follow_font", not _nfont)
                                         textbutton ("Sync Outline: ON" if _nout else "Sync Outline: OFF"):
                                             style "anishade_tb_btn"
                                             text_style "anishade_tb_btn_text"
-                                            xfill True
+                                            xsize _m2_w
+                                            ysize _sc(28)
                                             selected _nout
                                             action Function(anishade_tb.set_opt, "name_follow_outline", not _nout)
 
@@ -2694,44 +2909,51 @@ screen anishade_textbox_editor():
                         else:
                             frame:
                                 style "anishade_tb_card"
-                                xfill True
-                                padding (_sc(10), _sc(8))
+                                xsize _content_w
+                                padding (_card_pad, _sc(8))
                                 vbox:
-                                    xfill True
+                                    xsize _card_w
                                     spacing _sc(6)
-                                    text "Quick Presets" style "anishade_tb_text" size _sc(16)
+                                    text "Quick Presets" style "anishade_tb_text" size _sc(15)
                                     for _pkey, _plabel, _pdesc, _pvals in anishade_tb.PRESETS:
                                         textbutton _plabel:
                                             style "anishade_tb_btn"
                                             text_style "anishade_tb_btn_text"
-                                            xfill True
+                                            xsize _card_w
+                                            ysize _sc(30)
                                             text_xalign 0.0
                                             action Function(anishade_tb.apply_preset, _pkey)
-                                        text _pdesc style "anishade_tb_muted" size _sc(13)
+                                        text _pdesc style "anishade_tb_muted" size _sc(13) xsize _card_w
 
+                            $ _hk_w = _cw(_card_w, 3, _sc(5))
                             frame:
                                 style "anishade_tb_card"
-                                xfill True
-                                padding (_sc(10), _sc(8))
+                                xsize _content_w
+                                padding (_card_pad, _sc(8))
                                 vbox:
-                                    xfill True
+                                    xsize _card_w
                                     spacing _sc(6)
-                                    text "Editor Hotkey" style "anishade_tb_text" size _sc(16)
+                                    text "Editor Hotkey" style "anishade_tb_text" size _sc(15)
                                     $ _cur_hk = anishade_tb.get_opt("hotkey")
                                     hbox:
+                                        xsize _card_w
                                         box_wrap True
-                                        spacing _sc(4)
+                                        spacing _sc(5)
+                                        box_wrap_spacing _sc(5)
                                         for _hk_key, _hk_label, _hk_bind in anishade_tb.HOTKEY_CHOICES:
                                             textbutton _hk_label:
                                                 style "anishade_tb_btn"
                                                 text_style "anishade_tb_btn_text"
+                                                xsize _hk_w
+                                                ysize _sc(28)
                                                 selected (_cur_hk == _hk_key)
                                                 action Function(anishade_tb.set_opt, "hotkey", _hk_key, False)
                                     $ _corner_btn = bool(anishade_tb.get_opt("show_corner_btn"))
                                     textbutton ("Gameplay Corner Button: ON" if _corner_btn else "Gameplay Corner Button: OFF"):
                                         style "anishade_tb_btn"
                                         text_style "anishade_tb_btn_text"
-                                        xfill True
+                                        xsize _card_w
+                                        ysize _sc(30)
                                         selected _corner_btn
                                         action Function(anishade_tb.set_opt, "show_corner_btn", not _corner_btn, False)
 
@@ -2740,25 +2962,31 @@ screen anishade_textbox_editor():
                 # Bottom bar: master enable toggle, reset, close
                 frame:
                     style "anishade_tb_header"
-                    xfill True
-                    xpadding _sc(14)
+                    xsize _panel_w
+                    xpadding _pad_x
                     ypadding _sc(9)
+                    $ _ft_w = _cw(_inner_w, 3, _sc(6))
                     hbox:
-                        xfill True
+                        xsize _inner_w
                         spacing _sc(6)
                         textbutton ("Overrides: ON" if _enabled else "Overrides: OFF"):
                             style "anishade_tb_btn"
                             text_style "anishade_tb_btn_text"
+                            xsize _ft_w
+                            ysize _sc(32)
                             selected _enabled
                             action Function(anishade_tb.set_opt, "enabled", not _enabled)
                         textbutton "Reset All":
                             style "anishade_tb_btn"
                             text_style "anishade_tb_btn_text"
+                            xsize _ft_w
+                            ysize _sc(32)
                             action Function(anishade_tb.reset_all)
                         textbutton "Done":
                             style "anishade_tb_btn"
                             text_style "anishade_tb_btn_text"
-                            xalign 1.0
+                            xsize _ft_w
+                            ysize _sc(32)
                             action Function(anishade_tb.close_editor)
 
 

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "anishade"
-version = "0.10.1"
+version = "0.10.2"
 description = "ReShade + Anime4K Restore manager for visual novels and Japanese games"
 readme = "README.md"
 requires-python = ">=3.10"

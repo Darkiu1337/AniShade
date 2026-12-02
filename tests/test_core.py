@@ -1613,6 +1613,50 @@ class RenpyTextboxTests(unittest.TestCase):
             ns["open_editor"]()
             self.assertFalse(ns["show_sample"])
 
+            # 7. Deferred styles regression (Ren'Py 8 config.defer_styles = True):
+            #    styles are empty during init and only populated after init_translation().
+            #    Snapshotting must wait until styles are populated so window.ypos / say_dialogue.xpos
+            #    are never wiped and clamped to (0, 0).
+            deferred_window = FakeStyleObj()
+            deferred_window.properties = []
+            deferred_dialogue = FakeStyleObj()
+            deferred_dialogue.properties = []
+            store_mod.style._styles["window"] = deferred_window
+            store_mod.style._styles["say_dialogue"] = deferred_dialogue
+            store_mod.config.change_language_callbacks = []
+            game_mod = types.ModuleType("renpy.game")
+            game_mod.after_init = False
+            with mock.patch.dict(sys.modules, {"renpy.game": game_mod}):
+                ns["_snapshots"] = {}
+                ns["_snapshots_ready"] = False
+                ns["init_plugin"]()
+                self.assertFalse(ns["_snapshots_ready"])
+                self.assertEqual(ns["_snapshots"], {})
+
+                # Simulate Ren'Py post-init deferred style execution
+                deferred_window.add_properties({"ypos": 1.0, "yanchor": 1.0, "background": "gui/textbox.png"})
+                deferred_dialogue.add_properties({"xpos": 402, "ypos": 75, "font": "game_font.ttf", "size": 26})
+                game_mod.after_init = True
+                ns["apply_styles"]()
+                self.assertTrue(ns["_snapshots_ready"])
+                self.assertEqual(deferred_window.ypos, 1.0)
+                self.assertEqual(deferred_dialogue.xpos, 402)
+                self.assertEqual(deferred_dialogue.ypos, 75)
+
+                ns["set_opt"]("box_alpha", 60)
+                self.assertEqual(deferred_window.ypos, 1.0)
+                self.assertEqual(deferred_dialogue.xpos, 402)
+                self.assertEqual(deferred_dialogue.ypos, 75)
+
+                ns["reset_all"]()
+                self.assertEqual(deferred_window.ypos, 1.0)
+                self.assertEqual(deferred_dialogue.xpos, 402)
+                self.assertEqual(deferred_dialogue.ypos, 75)
+
+            # 8. Editor screen must not use xfill True inside hboxes (prevents Ren'Py sibling overlap)
+            editor_src = renpy_textbox.TEXTBOX_PLUGIN_SOURCE.split("screen anishade_textbox_editor():", 1)[1]
+            self.assertNotIn("xfill True", editor_src)
+
     def test_detect_existing_textbox_settings_from_rpy_rpyc_and_rpa(self) -> None:
         import pickle
         import struct
