@@ -1381,10 +1381,18 @@ class RenpyTextboxTests(unittest.TestCase):
                 self.assertIsNone(node.returns, "return annotations break Python 2.7")
                 for arg in node.args.args:
                     self.assertIsNone(arg.annotation, "arg annotations break Python 2.7")
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    self.assertNotEqual(
+                        alias.name,
+                        "renpy",
+                        "import renpy shadows pre-injected renpy.exports inside Ren'Py stores",
+                    )
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "super":
                 self.assertTrue(node.args, "zero-arg super() breaks Python 2.7")
 
         self.assertIn("screen anishade_textbox_editor():", renpy_textbox.TEXTBOX_PLUGIN_SOURCE)
+        self.assertIn("screen anishade_tb_launcher():", renpy_textbox.TEXTBOX_PLUGIN_SOURCE)
         self.assertIn('key "anishade_textbox_toggle"', renpy_textbox.TEXTBOX_PLUGIN_SOURCE)
 
     def test_embedded_plugin_runtime_applies_compares_and_restores_styles_losslessly(self) -> None:
@@ -1397,6 +1405,12 @@ class RenpyTextboxTests(unittest.TestCase):
                 self.properties = [dict(defaults)]
                 self._defaults = dict(defaults)
 
+            def clear(self) -> None:
+                self.properties = []
+
+            def add_properties(self, mapping: dict) -> None:
+                self.properties.append(dict(mapping))
+
             def __getattr__(self, name: str):
                 for entry in reversed(self.properties):
                     if name in entry:
@@ -1407,6 +1421,8 @@ class RenpyTextboxTests(unittest.TestCase):
                 if name in ("properties", "_defaults"):
                     object.__setattr__(self, name, value)
                 else:
+                    if not self.properties:
+                        self.properties.append({})
                     self.properties[-1][name] = value
 
         class FakeStyleMgr:
@@ -1456,8 +1472,9 @@ class RenpyTextboxTests(unittest.TestCase):
         store_mod.style = FakeStyleMgr()
         store_mod.config = types.SimpleNamespace(
             searchpath=[],
-            keymap={},
-            underlay=[],
+            keymap={"profile_once": ["K_F8"]},
+            underlay=["default_keymap"],
+            always_shown_screens=[],
             after_load_callbacks=[],
             start_callbacks=[],
             screen_width=1920,
@@ -1475,8 +1492,6 @@ class RenpyTextboxTests(unittest.TestCase):
         renpy_mod = types.ModuleType("renpy")
         renpy_mod.list_files = lambda: ["fonts/CustomSans.ttf", "gui/textbox.png"]
         renpy_mod.loadable = lambda fn: fn in ("DejaVuSans.ttf", "fonts/CustomSans.ttf")
-        renpy_mod.easy = types.SimpleNamespace(displayable=lambda d: ("Disp", d))
-        renpy_mod.loader = types.SimpleNamespace(load=lambda _fn: (_ for _ in ()).throw(OSError("no sys")))
         renpy_mod.Keymap = lambda **kw: ("Keymap", kw)
         renpy_mod.clear_keymap_cache = lambda: None
         renpy_mod.get_screen = lambda name: name if name in active_screens else None
@@ -1484,15 +1499,45 @@ class RenpyTextboxTests(unittest.TestCase):
         renpy_mod.hide_screen = lambda name: active_screens.discard(name)
         renpy_mod.restart_interaction = lambda: restarts.__setitem__(0, restarts[0] + 1)
 
-        ns: dict = {}
-        with mock.patch.dict(sys.modules, {"renpy": renpy_mod, "store": store_mod}):
+        easy_mod = types.ModuleType("renpy.easy")
+        easy_mod.displayable = lambda d: ("Disp", d)
+        loader_mod = types.ModuleType("renpy.loader")
+        loader_mod.load = lambda _fn: (_ for _ in ()).throw(OSError("no sys"))
+        style_mod = types.ModuleType("renpy.style")
+        style_mod.unbuild_style = lambda _s: None
+
+        class FakeScreenDisplayable:
+            def __init__(self, name: str, widgets: dict) -> None:
+                self.screen_name = (name,)
+                self.widgets = widgets
+
+            def update(self):
+                return self.widgets
+
+        screen_mod = types.ModuleType("renpy.display.screen")
+        screen_mod.ScreenDisplayable = FakeScreenDisplayable
+        render_mod = types.ModuleType("renpy.display.render")
+        render_mod.redraw = lambda _w, _t: None
+
+        ns: dict = {"renpy": renpy_mod}
+        sys_patches = {
+            "store": store_mod,
+            "renpy.easy": easy_mod,
+            "renpy.loader": loader_mod,
+            "renpy.style": style_mod,
+            "renpy.display.screen": screen_mod,
+            "renpy.display.render": render_mod,
+        }
+        with mock.patch.dict(sys.modules, sys_patches):
             exec(compile(code, renpy_textbox.PLUGIN_FILENAME, "exec"), ns)  # noqa: S102
 
             # 1. Boot with defaults: game styles remain untouched, hotkey & callbacks registered
             self.assertEqual(store_mod.style.window.background, "gui/textbox.png")
             self.assertEqual(store_mod.style.say_dialogue.font, "game_font.ttf")
             self.assertEqual(store_mod.style.say_dialogue.size, 26)
-            self.assertTrue(store_mod.config.underlay)
+            self.assertEqual(store_mod.config.keymap["profile_once"], [])
+            self.assertEqual(store_mod.config.underlay[0], ns["_keymap_obj"])
+            self.assertIn("anishade_tb_launcher", store_mod.config.always_shown_screens)
             self.assertIn(ns["apply_styles"], store_mod.config.after_load_callbacks)
             self.assertIn("textbox_opacity", ns["get_existing_game_keys"]())
             font_paths = [p for p, _l, _g in ns["get_fonts"]()]
@@ -1518,13 +1563,31 @@ class RenpyTextboxTests(unittest.TestCase):
             self.assertAlmostEqual(store_mod.style.window.background[2]["alpha"], 0.5)
             self.assertEqual(store_mod.style.window.yoffset, -20)
 
-            # 3. Compare Original restores exact game defaults, toggling back re-applies
+            # 2b. Inline screen say overrides (e.g. background="gui/textbox.png", outlines=[(2, ...)])
+            inline_win = types.SimpleNamespace(style=FakeStyleObj(background="gui/textbox.png", yoffset=0))
+            inline_what = types.SimpleNamespace(
+                style=FakeStyleObj(font="game_font.ttf", size=26, color="#ffffff", outlines=[(2, "#000000", 0, 0)]),
+                dirty=False,
+                kill_layout=lambda: None,
+            )
+            fake_say = FakeScreenDisplayable("say", {"window": inline_win, "what": inline_what})
+            fake_say.update()
+            self.assertEqual(inline_win.style.background[0], "Transform")
+            self.assertAlmostEqual(inline_win.style.background[2]["alpha"], 0.5)
+            self.assertEqual(len(inline_what.style.outlines), 3)
+
+            # 3. Compare Original restores exact game defaults (both global and inline!), toggling back re-applies
             ns["toggle_compare"]()
+            fake_say.update()
             self.assertEqual(store_mod.style.window.background, "gui/textbox.png")
             self.assertEqual(store_mod.style.say_dialogue.font, "game_font.ttf")
             self.assertEqual(store_mod.style.say_dialogue.size, 26)
+            self.assertEqual(inline_win.style.background, "gui/textbox.png")
+            self.assertEqual(inline_what.style.outlines, [(2, "#000000", 0, 0)])
             ns["toggle_compare"]()
+            fake_say.update()
             self.assertEqual(store_mod.style.say_dialogue.font, "fonts/CustomSans.ttf")
+            self.assertEqual(inline_win.style.background[0], "Transform")
 
             # 4. BarValue slider updates persistent and styles immediately
             adj = ns["bar_value"]("box_alpha", 0, 100, 1).get_adjustment()

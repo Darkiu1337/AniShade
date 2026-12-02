@@ -680,8 +680,18 @@ TEXTBOX_PLUGIN_SOURCE = r'''# AniShade — Ren'Py Live Textbox Editor
 
 init 1100 python in anishade_tb:
     import os
-    import renpy
+    import sys
     import store
+
+    try:
+        import builtins as _bi
+    except ImportError:
+        import __builtin__ as _bi
+    _RAW_LIST = _bi.list
+    _RAW_DICT = _bi.dict
+
+    def _rp_mod(name):
+        return sys.modules.get(name)
 
     try:
         _STR_TYPES = (basestring,)
@@ -689,6 +699,7 @@ init 1100 python in anishade_tb:
         _STR_TYPES = (str,)
 
     SCREEN_NAME = "anishade_textbox_editor"
+    LAUNCHER_SCREEN_NAME = "anishade_tb_launcher"
 
     DEFAULTS = {
         "enabled": True,
@@ -724,6 +735,7 @@ init 1100 python in anishade_tb:
         "name_size_offset": 0,
         "hotkey": "shift_t_f8",
         "dock": "right",
+        "show_corner_btn": False,
     }
 
     HOTKEY_CHOICES = [
@@ -907,12 +919,14 @@ init 1100 python in anishade_tb:
     _ui_font = "DejaVuSans.ttf"
     _initialized = False
     _existing_game_keys = []
+    _keymap_obj = None
 
     # Transient editor UI state (never serialized into save games)
     active_tab = "text"
     comparing_original = False
     minimized = False
     show_sample = False
+    pending_open = False
     status_note = ""
 
     def _pkey(name):
@@ -936,7 +950,10 @@ init 1100 python in anishade_tb:
         try:
             if hasattr(store.style, "exists"):
                 return bool(store.style.exists(name))
-            return name in renpy.style.styles
+            rs = _rp_mod("renpy.style")
+            if rs is not None and hasattr(rs, "styles"):
+                return name in rs.styles
+            return False
         except Exception:
             return False
 
@@ -983,7 +1000,7 @@ init 1100 python in anishade_tb:
             pass
         if isinstance(col, _STR_TYPES):
             return _hex_rgb(col)
-        if isinstance(col, (tuple, list)) and len(col) >= 3:
+        if isinstance(col, (tuple, _RAW_LIST)) and len(col) >= 3:
             try:
                 return "#%02x%02x%02x" % (int(col[0]), int(col[1]), int(col[2]))
             except Exception:
@@ -1000,8 +1017,8 @@ init 1100 python in anishade_tb:
         props_copy = None
         try:
             raw_props = getattr(st, "properties", None)
-            if isinstance(raw_props, list):
-                props_copy = [dict(d) for d in raw_props]
+            if isinstance(raw_props, (_RAW_LIST, tuple)):
+                props_copy = [_RAW_DICT(d) for d in raw_props]
         except Exception:
             props_copy = None
 
@@ -1033,6 +1050,38 @@ init 1100 python in anishade_tb:
             "resolved": resolved,
         }
 
+    def _unbuild_style_safe(st):
+        try:
+            rs = _rp_mod("renpy.style")
+            unbuild = getattr(rs, "unbuild_style", None)
+            if callable(unbuild):
+                unbuild(st)
+        except Exception:
+            pass
+
+    def _restore_style_props(st, props_copy, resolved=None):
+        restored = False
+        if props_copy is not None:
+            try:
+                if hasattr(st, "clear") and hasattr(st, "add_properties"):
+                    st.clear()
+                    for d in props_copy:
+                        st.add_properties(dict(d))
+                    restored = True
+                else:
+                    st.properties[:] = [dict(d) for d in props_copy]
+                    restored = True
+            except Exception:
+                restored = False
+        if (not restored) and resolved:
+            for attr, val in resolved.items():
+                try:
+                    setattr(st, attr, val)
+                except Exception:
+                    pass
+        _unbuild_style_safe(st)
+        return st
+
     def _restore_style(snap):
         if not snap:
             return None
@@ -1040,20 +1089,7 @@ init 1100 python in anishade_tb:
         if not _style_exists(name):
             return None
         st = getattr(store.style, name)
-        restored = False
-        if snap["properties"] is not None:
-            try:
-                st.properties[:] = [dict(d) for d in snap["properties"]]
-                restored = True
-            except Exception:
-                restored = False
-        if not restored:
-            for attr, val in snap["resolved"].items():
-                try:
-                    setattr(st, attr, val)
-                except Exception:
-                    pass
-        return st
+        return _restore_style_props(st, snap["properties"], snap["resolved"])
 
     def _discover_fonts():
         fonts = [("", "Game Default", "default")]
@@ -1130,7 +1166,8 @@ init 1100 python in anishade_tb:
                     if not os.path.isfile(full):
                         continue
                     try:
-                        fh = renpy.loader.load(fname)
+                        loader = _rp_mod("renpy.loader")
+                        fh = loader.load(fname) if loader is not None else renpy.file(fname)
                         fh.close()
                         _add(fname, label + " (System)", "system")
                         added_labels.add(label)
@@ -1220,7 +1257,8 @@ init 1100 python in anishade_tb:
             return None
 
         try:
-            disp = renpy.easy.displayable(orig_bg)
+            easy = _rp_mod("renpy.easy")
+            disp = easy.displayable(orig_bg) if easy is not None else renpy.displayable(orig_bg)
             kwargs = {"alpha": alpha_f}
             if use_tint:
                 tint_cls = getattr(store, "TintMatrix", None)
@@ -1352,12 +1390,112 @@ init 1100 python in anishade_tb:
 
     def _is_any_override_active():
         for k, default_val in DEFAULTS.items():
-            if k in ("enabled", "hotkey", "dock"):
+            if k in ("enabled", "hotkey", "dock", "show_corner_btn"):
                 continue
             cur = get_opt(k)
             if cur != default_val:
                 return True
         return False
+
+    def _overrides_enabled():
+        return bool(get_opt("enabled")) and (not comparing_original) and _is_any_override_active()
+
+    def _snapshot_widget_style(w):
+        st = getattr(w, "style", None)
+        if st is None:
+            return None, None
+        if not hasattr(w, "_anishade_tb_orig_props"):
+            try:
+                raw_props = getattr(st, "properties", None)
+                orig_props = [_RAW_DICT(d) for d in raw_props] if isinstance(raw_props, (_RAW_LIST, tuple)) else None
+            except Exception:
+                orig_props = None
+            resolved = {}
+            for attr in ("background", "font", "size", "color", "xoffset", "yoffset"):
+                try:
+                    resolved[attr] = getattr(st, attr)
+                except Exception:
+                    resolved[attr] = None
+            try:
+                w._anishade_tb_orig_props = orig_props
+                w._anishade_tb_orig_resolved = resolved
+            except Exception:
+                return orig_props, resolved
+        return w._anishade_tb_orig_props, w._anishade_tb_orig_resolved
+
+    def _patch_live_screen(scr):
+        """Patch live say/nvl screen widgets so inline screen properties (such as
+        ``window: background 'gui/textbox.png'`` or ``text what outlines [...]``)
+        respond live alongside global styles.
+        """
+        if not _initialized or scr is None:
+            return
+        sname = getattr(scr, "screen_name", None)
+        if not sname:
+            return
+        first = sname[0] if isinstance(sname, (tuple, _RAW_LIST)) else str(sname)
+        if first not in ("say", "nvl", "multiple_say"):
+            return
+        widgets = getattr(scr, "widgets", None)
+        if not isinstance(widgets, _RAW_DICT) or not widgets:
+            return
+
+        active = _overrides_enabled()
+
+        for wid, is_window, is_sub in (
+            ("window", True, False),
+            ("namebox", True, True),
+            ("what", False, False),
+            ("who", False, True),
+        ):
+            w = widgets.get(wid)
+            if w is None or not hasattr(w, "style"):
+                continue
+            orig_props, orig_resolved = _snapshot_widget_style(w)
+            # Only restore if we previously snapshotted / patched this widget
+            if orig_props is not None:
+                _restore_style_props(w.style, orig_props, orig_resolved)
+            if active and orig_resolved is not None:
+                snap = {"resolved": orig_resolved}
+                if is_window:
+                    _apply_window_style(w.style, snap, is_namebox=is_sub)
+                else:
+                    _apply_text_style(w.style, snap, is_speaker=is_sub)
+                _unbuild_style_safe(w.style)
+            if not is_window:
+                try:
+                    if hasattr(w, "kill_layout"):
+                        w.kill_layout()
+                    w.dirty = True
+                except Exception:
+                    pass
+            try:
+                rr = _rp_mod("renpy.display.render")
+                if rr is not None:
+                    rr.redraw(w, 0)
+            except Exception:
+                pass
+
+    def _install_screen_hook():
+        try:
+            sc_mod = _rp_mod("renpy.display.screen")
+            cls = getattr(sc_mod, "ScreenDisplayable", None)
+            if cls is None or getattr(cls, "_anishade_tb_hooked", False):
+                return
+            orig_update = cls.update
+
+            def _wrapped_update(self, *args, **kwargs):
+                rv = orig_update(self, *args, **kwargs)
+                try:
+                    _patch_live_screen(self)
+                except Exception:
+                    pass
+                return rv
+
+            cls.update = _wrapped_update
+            cls._anishade_tb_hooked = True
+        except Exception:
+            pass
 
     def apply_styles():
         if not _initialized:
@@ -1369,7 +1507,7 @@ init 1100 python in anishade_tb:
             restored[name] = _restore_style(snap)
 
         # Step 2: Apply user overrides only when enabled and not comparing original.
-        if bool(get_opt("enabled")) and (not comparing_original) and _is_any_override_active():
+        if _overrides_enabled():
             for name in ("say_dialogue", "say_thought", "nvl_dialogue", "nvl_thought"):
                 if name in restored:
                     _apply_text_style(restored[name], _snapshots[name], is_speaker=False)
@@ -1397,11 +1535,24 @@ init 1100 python in anishade_tb:
         except Exception:
             pass
 
+        # Step 3: Also patch any currently active say/nvl screen widgets immediately
+        # so inline screen overrides (like background "gui/textbox.png") update live!
+        rr = _rp_mod("renpy.display.render")
+        for scr_name in ("say", "nvl"):
+            try:
+                scr = renpy.get_screen(scr_name)
+                if scr is not None:
+                    _patch_live_screen(scr)
+                    if rr is not None:
+                        rr.redraw(scr, 0)
+            except Exception:
+                pass
+
     def apply_preset(preset_key):
         for key, label, _desc, values in PRESETS:
             if key == preset_key:
                 for k, default_val in DEFAULTS.items():
-                    if k in ("hotkey", "dock"):
+                    if k in ("hotkey", "dock", "show_corner_btn"):
                         continue
                     setattr(store.persistent, _pkey(k), default_val)
                 for k, v in values.items():
@@ -1483,6 +1634,7 @@ init 1100 python in anishade_tb:
         return _existing_game_keys
 
     def _install_hotkey():
+        global _keymap_obj
         hk = str(get_opt("hotkey"))
         keys = ["shift_K_t", "K_F8"]
         for key, _label, binding in HOTKEY_CHOICES:
@@ -1490,15 +1642,65 @@ init 1100 python in anishade_tb:
                 keys = list(binding)
                 break
         store.config.keymap["anishade_textbox_toggle"] = keys
+
+        # Ren'Py's built-in profile_once binds K_F8 by default and swallows it before
+        # user keymaps run. Unbind K_F8 from profile_once when our hotkey uses F8.
+        if "K_F8" in keys:
+            try:
+                prof = store.config.keymap.get("profile_once")
+                if prof and "K_F8" in prof:
+                    prof.remove("K_F8")
+            except Exception:
+                pass
+
+        # Insert our underlay Keymap at index 0 so it runs BEFORE Ren'Py's _default_keymap.
+        try:
+            if _keymap_obj is None:
+                _keymap_obj = renpy.Keymap(anishade_textbox_toggle=toggle_editor)
+            if _keymap_obj in store.config.underlay:
+                store.config.underlay.remove(_keymap_obj)
+            store.config.underlay.insert(0, _keymap_obj)
+        except Exception:
+            pass
+
         try:
             renpy.clear_keymap_cache()
         except Exception:
             pass
 
+    def in_menu_screen():
+        try:
+            for name in ("preferences", "navigation", "main_menu"):
+                if renpy.get_screen(name) is not None:
+                    return True
+        except Exception:
+            pass
+        return False
+
+    def is_in_game_menu():
+        try:
+            if getattr(store, "main_menu", False):
+                return False
+            ctx = renpy.context()
+            return bool(getattr(ctx, "_menu", False))
+        except Exception:
+            return False
+
+    def request_open_after_menu():
+        global pending_open
+        pending_open = True
+
+    def consume_pending_open():
+        global pending_open
+        if pending_open and (not is_in_game_menu()):
+            pending_open = False
+            open_editor()
+
     def open_editor():
-        global comparing_original, minimized, show_sample, status_note
+        global comparing_original, minimized, show_sample, status_note, pending_open
         comparing_original = False
         minimized = False
+        pending_open = False
         status_note = ""
         # If the game isn't currently displaying a dialogue box, auto-show a live
         # sample textbox using the game's real styles over the current scene!
@@ -1521,6 +1723,12 @@ init 1100 python in anishade_tb:
     def toggle_editor():
         if renpy.get_screen(SCREEN_NAME):
             close_editor()
+        elif is_in_game_menu():
+            request_open_after_menu()
+            try:
+                renpy.run(store.Return())
+            except Exception:
+                open_editor()
         else:
             open_editor()
 
@@ -1606,13 +1814,19 @@ init 1100 python in anishade_tb:
                 _snapshots[style_name] = snap
 
         _initialized = True
+        _install_screen_hook()
         _install_hotkey()
 
-        # Register non-intrusive underlay keymap so Shift+T / F8 works anywhere in-game.
+        # Register the lightweight launcher screen so the hotkey works everywhere
+        # and a clean "Textbox Editor" button appears inside Preferences / Pause Menu
+        # without adding any clutter during gameplay.
         try:
-            store.config.underlay.append(
-                renpy.Keymap(anishade_textbox_toggle=toggle_editor)
-            )
+            if hasattr(store.config, "always_shown_screens"):
+                if LAUNCHER_SCREEN_NAME not in store.config.always_shown_screens:
+                    store.config.always_shown_screens.append(LAUNCHER_SCREEN_NAME)
+            elif hasattr(store.config, "overlay_screens"):
+                if LAUNCHER_SCREEN_NAME not in store.config.overlay_screens:
+                    store.config.overlay_screens.append(LAUNCHER_SCREEN_NAME)
         except Exception:
             pass
 
@@ -2513,6 +2727,13 @@ screen anishade_textbox_editor():
                                                 text_style "anishade_tb_btn_text"
                                                 selected (_cur_hk == _hk_key)
                                                 action Function(anishade_tb.set_opt, "hotkey", _hk_key, False)
+                                    $ _corner_btn = bool(anishade_tb.get_opt("show_corner_btn"))
+                                    textbutton ("Gameplay Corner Button: ON" if _corner_btn else "Gameplay Corner Button: OFF"):
+                                        style "anishade_tb_btn"
+                                        text_style "anishade_tb_btn_text"
+                                        xfill True
+                                        selected _corner_btn
+                                        action Function(anishade_tb.set_opt, "show_corner_btn", not _corner_btn, False)
 
                         null height _sc(6)
 
@@ -2539,4 +2760,45 @@ screen anishade_textbox_editor():
                             text_style "anishade_tb_btn_text"
                             xalign 1.0
                             action Function(anishade_tb.close_editor)
+
+
+# Lightweight always-shown launcher:
+# - Keeps the hotkey active across gameplay, Preferences, Pause Menu, and Main Menu.
+# - Shows a sleek "Textbox Editor" button ONLY inside Preferences / Game Menu / Main Menu
+#   (completely invisible during gameplay unless the user opts in to the corner button).
+# - When clicked from in-game Preferences/Pause Menu, closes the menu so the floating
+#   editor opens directly over the live game CG and dialogue textbox!
+screen anishade_tb_launcher():
+    zorder 900
+
+    key "anishade_textbox_toggle" action Function(anishade_tb.toggle_editor)
+
+    if anishade_tb.pending_open and not anishade_tb.is_in_game_menu():
+        timer 0.01 action Function(anishade_tb.consume_pending_open)
+
+    if not renpy.get_screen("anishade_textbox_editor"):
+        $ _sc = anishade_tb.sc
+        if anishade_tb.in_menu_screen():
+            frame:
+                style "anishade_tb_header"
+                xalign 0.985
+                yalign 0.025
+                padding (_sc(4), _sc(4))
+                if anishade_tb.is_in_game_menu():
+                    textbutton ("Textbox Editor (" + anishade_tb.current_hotkey_label() + ")"):
+                        style "anishade_tb_btn"
+                        text_style "anishade_tb_btn_text"
+                        action [Function(anishade_tb.request_open_after_menu), Return()]
+                else:
+                    textbutton ("Textbox Editor (" + anishade_tb.current_hotkey_label() + ")"):
+                        style "anishade_tb_btn"
+                        text_style "anishade_tb_btn_text"
+                        action Function(anishade_tb.open_editor)
+        elif anishade_tb.get_opt("show_corner_btn"):
+            textbutton "Aa":
+                style "anishade_tb_btn"
+                text_style "anishade_tb_btn_text"
+                xalign 0.99
+                yalign 0.015
+                action Function(anishade_tb.open_editor)
 '''
