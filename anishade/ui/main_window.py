@@ -45,6 +45,7 @@ from .. import (
     installer,
     nwjs,
     renpy,
+    renpy_textbox,
     reshade,
     rpgmaker,
     winapi,
@@ -518,6 +519,34 @@ class MainWindow(QMainWindow):
         self.renpy_urm_toggle.toggled.connect(self._on_renpy_urm_toggled)
         urm_row.addWidget(self.renpy_urm_toggle, 0, Qt.AlignVCenter)
         card.add_layout(urm_row)
+
+        card.add(Divider())
+
+        tb_row = QHBoxLayout()
+        tb_row.setSpacing(12)
+        tb_text = QVBoxLayout()
+        tb_text.setSpacing(2)
+        self.renpy_tb_title = QLabel(tr("renpy.tb_title"))
+        self.renpy_tb_title.setStyleSheet("font-weight: 600;")
+        self.renpy_tb_status = QLabel("—")
+        self.renpy_tb_status.setObjectName("muted")
+        self.renpy_tb_status.setWordWrap(True)
+        self.renpy_tb_status.setStyleSheet("font-size: 8.6pt;")
+        self.renpy_tb_detected = QLabel("")
+        self.renpy_tb_detected.setObjectName("warning")
+        self.renpy_tb_detected.setWordWrap(True)
+        self.renpy_tb_detected.setStyleSheet("font-size: 8.5pt;")
+        self.renpy_tb_detected.hide()
+        tb_text.addWidget(self.renpy_tb_title)
+        tb_text.addWidget(self.renpy_tb_status)
+        tb_text.addWidget(self.renpy_tb_detected)
+        tb_row.addLayout(tb_text, 1)
+
+        self.renpy_tb_toggle = ToggleSwitch()
+        self.renpy_tb_toggle.setToolTip(tr("renpy.tb_tooltip"))
+        self.renpy_tb_toggle.toggled.connect(self._on_renpy_textbox_toggled)
+        tb_row.addWidget(self.renpy_tb_toggle, 0, Qt.AlignVCenter)
+        card.add_layout(tb_row)
         return card
 
     def _refresh_variant_list_labels(self) -> None:
@@ -751,6 +780,8 @@ class MainWindow(QMainWindow):
         self.renpy_mod_link.setToolTip(tr("renpy.mod_link_tooltip", url=renpy.MOD_PAGE_URL))
         self.renpy_urm_title.setText(tr("renpy.urm_title"))
         self.renpy_urm_toggle.setToolTip(tr("renpy.urm_tooltip"))
+        self.renpy_tb_title.setText(tr("renpy.tb_title"))
+        self.renpy_tb_toggle.setToolTip(tr("renpy.tb_tooltip"))
 
         self.shader_card.title_label.setText(tr("shader.title"))
         self.shader_intro.setText(tr("shader.intro"))
@@ -874,7 +905,10 @@ class MainWindow(QMainWindow):
             or (
                 renpy.is_supported_engine(game.engine_key)
                 and renpy.find_game_dir(game.game_dir) is not None
-                and bool(manifest.get("renpy_urm")) != bool(game.renpy_urm)
+                and (
+                    bool(manifest.get("renpy_urm")) != bool(game.renpy_urm)
+                    or bool(manifest.get("renpy_textbox")) != bool(game.renpy_textbox)
+                )
             )
         ):
             return tr("badge.pending"), "warn"
@@ -1172,6 +1206,23 @@ class MainWindow(QMainWindow):
         self._set_busy(True, verb)
         self.task = run_task(body, self._log, on_progress, on_result, on_error)
 
+    def _on_renpy_textbox_toggled(self, checked: bool) -> None:
+        if self._loading or self.current_game is None or self.task is not None:
+            return
+        game = self.current_game
+        try:
+            installer.set_renpy_textbox(self.store, game, checked, status=self._log)
+        except Exception as exc:  # noqa: BLE001
+            self.renpy_tb_toggle.blockSignals(True)
+            self.renpy_tb_toggle.setChecked(not checked)
+            self.renpy_tb_toggle.blockSignals(False)
+            self._on_task_error(str(exc), "", exc)
+            return
+        self._refresh_renpy_card()
+        self._refresh_install_card()
+        self._update_footer()
+        self._refresh_games(select_id=game.id)
+
     def _on_engine_override(self, _index: int) -> None:
         if self._loading or self.current_game is None:
             return
@@ -1219,6 +1270,9 @@ class MainWindow(QMainWindow):
             ),
             renpy_urm=(
                 bool(self.current_game.renpy_urm) if self.current_game else False
+            ),
+            renpy_textbox=(
+                bool(self.current_game.renpy_textbox) if self.current_game else False
             ),
             urm_version=self.store.settings.urm_version,
         )
@@ -1362,6 +1416,52 @@ class MainWindow(QMainWindow):
                 )
             )
 
+        tb_active = installer.is_renpy_textbox_active(game.game_dir) if has_game_dir else False
+        self.renpy_tb_toggle.blockSignals(True)
+        self.renpy_tb_toggle.setEnabled(can_toggle)
+        self.renpy_tb_toggle.setChecked(tb_active)
+        self.renpy_tb_toggle.blockSignals(False)
+
+        existing_tb = analysis.renpy_textbox_existing
+        if not has_game_dir:
+            self.renpy_tb_status.setText(tr("renpy.game_dir_missing"))
+            self.renpy_tb_detected.hide()
+        else:
+            if tb_active:
+                self.renpy_tb_status.setText(
+                    tr(
+                        "renpy.tb_active",
+                        game_dir=analysis.renpy_game_dir,
+                        filename=renpy_textbox.PLUGIN_FILENAME,
+                        hotkey=renpy_textbox.DEFAULT_HOTKEY_LABEL,
+                    )
+                )
+            elif game.renpy_textbox:
+                self.renpy_tb_status.setText(tr("renpy.tb_not_installed_yet"))
+            else:
+                self.renpy_tb_status.setText(
+                    tr(
+                        "renpy.tb_disabled",
+                        filename=renpy_textbox.PLUGIN_FILENAME,
+                        game_dir=analysis.renpy_game_dir,
+                        hotkey=renpy_textbox.DEFAULT_HOTKEY_LABEL,
+                    )
+                )
+
+            if existing_tb.detected:
+                self.renpy_tb_detected.setText(
+                    tr("renpy.tb_existing_detected", categories=existing_tb.summary())
+                )
+                if existing_tb.evidence:
+                    self.renpy_tb_detected.setToolTip(
+                        tr("renpy.tb_existing_evidence", evidence="\n".join(existing_tb.evidence))
+                    )
+                else:
+                    self.renpy_tb_detected.setToolTip("")
+                self.renpy_tb_detected.show()
+            else:
+                self.renpy_tb_detected.hide()
+
     # ------------------------------------------------------------------
     # status / install
     # ------------------------------------------------------------------
@@ -1423,13 +1523,18 @@ class MainWindow(QMainWindow):
                 self.rpgmaker_plugin_value.setText(tr("install.plugins_js_not_found"))
 
         if self.analysis and renpy.is_supported_engine(self.analysis.engine.key):
+            renpy_items: list[str] = []
             if installer.is_renpy_urm_active(game.game_dir):
                 meta = installer.load_renpy_meta(game.id)
                 ver = str(meta.get("version") or "")
                 suffix = f" v{ver}" if ver else ""
-                self.renpy_urm_value.setText(f"Universal Ren'Py Mod{suffix} ({renpy.URM_FILENAME})")
+                renpy_items.append(f"URM{suffix} ({renpy.URM_FILENAME})")
+            if installer.is_renpy_textbox_active(game.game_dir):
+                renpy_items.append(tr("install.renpy_tb_short", hotkey=renpy_textbox.DEFAULT_HOTKEY_LABEL))
+            if renpy_items:
+                self.renpy_urm_value.setText(" · ".join(renpy_items))
             elif self.analysis.renpy_game_dir:
-                if game.renpy_urm:
+                if game.renpy_urm or game.renpy_textbox:
                     self.renpy_urm_value.setText(tr("install.will_install_single"))
                 else:
                     self.renpy_urm_value.setText(tr("install.disabled_single"))
@@ -1476,7 +1581,10 @@ class MainWindow(QMainWindow):
                 or (
                     renpy.is_supported_engine(analysis.engine.key)
                     and bool(analysis.renpy_game_dir)
-                    and bool(manifest.get("renpy_urm")) != bool(game.renpy_urm)
+                    and (
+                        bool(manifest.get("renpy_urm")) != bool(game.renpy_urm)
+                        or bool(manifest.get("renpy_textbox")) != bool(game.renpy_textbox)
+                    )
                 )
             )
 
@@ -1514,6 +1622,9 @@ class MainWindow(QMainWindow):
             not busy and bool(self.analysis and self.analysis.rpgmaker_plugins_js)
         )
         self.renpy_urm_toggle.setEnabled(
+            not busy and bool(self.analysis and self.analysis.renpy_game_dir)
+        )
+        self.renpy_tb_toggle.setEnabled(
             not busy and bool(self.analysis and self.analysis.renpy_game_dir)
         )
         self.nwjs_update_button.setEnabled(not busy)
@@ -1590,6 +1701,14 @@ class MainWindow(QMainWindow):
             ver_suffix = f" v{report.renpy_urm_version}" if report.renpy_urm_version else ""
             plugin_lines.append(
                 tr("dialog.install_success_renpy_urm", ver=ver_suffix, file=Path(report.renpy_urm).name)
+            )
+        if report.renpy_textbox:
+            plugin_lines.append(
+                tr(
+                    "dialog.install_success_renpy_tb",
+                    file=Path(report.renpy_textbox).name,
+                    hotkey=renpy_textbox.DEFAULT_HOTKEY_LABEL,
+                )
             )
         plugin_line = "".join(plugin_lines)
         extra = tr("dialog.install_success_launcher", launcher=report.launcher) if report.launcher else ""
@@ -1812,6 +1931,7 @@ class MainWindow(QMainWindow):
             rpgmaker_no_alt_skip=self.store.settings.rpgmaker_no_alt_skip,
             rpgmaker_save_slots_100=self.store.settings.rpgmaker_save_slots_100,
             renpy_urm=self.store.settings.renpy_urm,
+            renpy_textbox=self.store.settings.renpy_textbox,
             detected={
                 "evidence": analysis.engine_evidence,
                 "warnings": analysis.warnings,

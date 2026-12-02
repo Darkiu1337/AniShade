@@ -34,9 +34,15 @@ ReShade is downloaded once from the official site and cached locally for all gam
   cache, reuses it across RPG Maker MV/MZ games, fixes common `package.json` issues (missing
   `name`, `--autoplay-policy`, obsolete V8 flags, `process.mainModule` compatibility), and lets you
   restore the original backup.
-- **Universal Ren'Py Mod (URM) for Ren'Py games**: one-click toggle on Ren'Py games that downloads
-  official `0x52_URM.rpa` from [0x52.dev](https://0x52.dev/mods/Universal-Ren-Py-Mod-1000) once to
-  local cache and installs or removes `game/0x52_URM.rpa`.
+- **Ren'Py mods & plugins**: one-click toggles right on the Ren'Py game panel:
+  - **Universal Ren'Py Mod (URM)** — downloads official `0x52_URM.rpa` from
+    [0x52.dev](https://0x52.dev/mods/Universal-Ren-Py-Mod-1000) once to local cache and installs
+    or removes `game/0x52_URM.rpa`;
+  - **Live Textbox Editor** (`game/zz_anishade_textbox.rpy`) — non-intrusive floating in-game
+    menu (**Shift+T** / **F8**) overlaid directly over the active scene so you can tweak font,
+    size, color, outline, drop shadow, spacing, box opacity/mode/tint, position, namebox, and
+    presets with instant live feedback; automatically scans the game beforehand and warns if
+    built-in textbox/font settings are already present.
 - **Home opens the ReShade overlay** (configured in `ReShade.ini`).
 - **No startup splash or resize spinner**: ReShade's startup banner ("ReShade 6.x...") and
   top-left loading spinner (when switching windowed/fullscreen) are hidden in the deployed DLL,
@@ -146,6 +152,7 @@ whose backbuffer value still matches a previous shader output is passed through 
 | `(www\)js\plugins\AniShade_NoAltSkip.js` | RPG Maker MV/MZ plugin to stop `Alt` / `Alt+Tab` from skipping text |
 | `(www\)js\plugins\AniShade_SaveSlots100.js` | RPG Maker MV/MZ plugin expanding to 100 manual save slots |
 | `game\0x52_URM.rpa` | Universal Ren'Py Mod (optional, toggled per Ren'Py game) |
+| `game\zz_anishade_textbox.rpy` | Live Ren'Py Textbox Editor overlay (`Shift+T` / `F8`, optional) |
 
 Each game's manifest is stored in `%LOCALAPPDATA%\AniShade\games\<id>.json` with file hashes,
 allowing safe uninstallation without touching third-party files.
@@ -214,6 +221,7 @@ anishade/
   nwjs.py          official NW.js download, cache, runtime updater & package.json fixer
   rpgmaker.py      RPG Maker MV/MZ plugins & plugins.js patcher
   renpy.py         Universal Ren'Py Mod (0x52.dev) download, cache & installer
+  renpy_textbox.py Live Ren'Py Textbox Editor plugin, static detector & installer
   anime4k.py       variant catalog, .fx deployment & preset builder
   installer.py     install/uninstall with manifest & backups
   store.py         game library and settings (atomic JSON)

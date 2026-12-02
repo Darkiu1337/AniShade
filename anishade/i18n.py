@@ -198,6 +198,28 @@ _EN: dict[str, str] = {
         "Disabled — downloads {filename} from 0x52.dev once, caches it locally, "
         "and installs into {game_dir}/."
     ),
+    "renpy.tb_title": "Live Textbox Editor (Shift+T / F8)",
+    "renpy.tb_tooltip": (
+        "Immediately installs or removes zz_anishade_textbox.rpy in the game/ folder. "
+        "Non-intrusive floating menu over the active game scene to customize font, size, "
+        "outline, drop shadow, and box opacity/color with instant live preview."
+    ),
+    "renpy.tb_active": (
+        "Active ({game_dir}/{filename}). Press {hotkey} in-game to open the floating "
+        "editor over the current scene (leaves game defaults untouched until edited)."
+    ),
+    "renpy.tb_not_installed_yet": (
+        "Not installed yet — flip the toggle now or it will be installed along with ReShade."
+    ),
+    "renpy.tb_disabled": (
+        "Disabled — toggle on to install {filename} into {game_dir}/. "
+        "Press {hotkey} in-game for live font, shadow, outline, and box opacity tweaks."
+    ),
+    "renpy.tb_existing_detected": (
+        "Built-in settings detected in game ({categories}) — check the game's Preferences "
+        "menu first; you can still enable this plugin if you want extra customization."
+    ),
+    "renpy.tb_existing_evidence": "Detected in game scripts:\n{evidence}",
     # -- shader card -----------------------------------------------------
     "shader.title": "Anime4K Shaders (Restore)",
     "shader.intro": (
@@ -251,6 +273,7 @@ _EN: dict[str, str] = {
     "install.rpgm_hide_short": "Hide textbox (H)",
     "install.rpgm_no_alt_short": "No Alt-skip",
     "install.rpgm_slots_short": "100 save slots",
+    "install.renpy_tb_short": "Textbox Editor ({hotkey})",
     "install.will_install_plural": "will be installed with ReShade",
     "install.disabled_plural": "disabled",
     "install.plugins_js_not_found": "plugins.js not found",
@@ -286,6 +309,7 @@ _EN: dict[str, str] = {
     "dialog.install_success_plugin_slots": "• RPG Maker plugin: {file} (100 save slots)\n",
     "dialog.install_success_plugin_other": "• RPG Maker plugin: {file}\n",
     "dialog.install_success_renpy_urm": "• Ren'Py Mod: Universal Ren'Py Mod{ver} ({file})\n",
+    "dialog.install_success_renpy_tb": "• Ren'Py Plugin: {file} (Live Textbox Editor — {hotkey})\n",
     "dialog.install_success_footer": "Launch the game and press Home to open the ReShade overlay.",
     "dialog.install_success_launcher": "\n\nLauncher created: {launcher}",
     "dialog.uninstall_title": "Uninstall",
@@ -390,6 +414,7 @@ _EN: dict[str, str] = {
     "settings.rpgm_no_alt": "Prevent Alt / Alt+Tab from skipping text in RPG Maker MV/MZ",
     "settings.rpgm_save_slots": "Expand to 100 save slots in RPG Maker MV/MZ",
     "settings.renpy_urm": "Install Universal Ren'Py Mod (0x52_URM.rpa) in new Ren'Py games",
+    "settings.renpy_textbox": "Install Live Textbox Editor (zz_anishade_textbox.rpy) in new Ren'Py games",
     "settings.app_data": "App data: {path}",
     "settings.about": (
         "AniShade does not redistribute binaries. ReShade is downloaded from reshade.me, "
@@ -591,6 +616,8 @@ _EN: dict[str, str] = {
     "installer.urm_install_warn": "Could not install Universal Ren'Py Mod: {error}",
     "installer.urm_install_log_warn": "Warning: failed to install Universal Ren'Py Mod ({error}).",
     "installer.urm_removed": "Universal Ren'Py Mod removed: {files}.",
+    "installer.renpy_tb_installed": "Ren'Py Textbox Editor installed at {path}.",
+    "installer.renpy_tb_removed": "Ren'Py Textbox Editor removed: {files}.",
     "installer.done": "Installation complete.",
     "installer.no_manifest": (
         "No AniShade installation record found for this game. "
@@ -618,6 +645,10 @@ _EN: dict[str, str] = {
     "installer.urm_enabled": "Universal Ren'Py Mod {version} enabled at {path}.",
     "installer.urm_removed_list": "Universal Ren'Py Mod removed ({files}).",
     "installer.urm_disabled": "Universal Ren'Py Mod disabled.",
+    "installer.game_running_renpy_tb": "{exe} is currently running. Close the game before changing the Ren'Py Textbox Editor plugin.",
+    "installer.renpy_tb_enabled": "Ren'Py Textbox Editor enabled at {path}.",
+    "installer.renpy_tb_removed_list": "Ren'Py Textbox Editor removed ({files}).",
+    "installer.renpy_tb_disabled": "Ren'Py Textbox Editor disabled.",
     "installer.dll_realigned": "ReShade DLL ({dll}) updated to {bits}-bit.",
     "installer.reshade_reinstall_needed": "Installed ReShade needs to be reinstalled ({error}).",
     # -- reshade ---------------------------------------------------------
@@ -728,6 +759,12 @@ _EN: dict[str, str] = {
     "renpy_mod.modified_backed_up": "Modified {filename} was backed up before removal: {backup}",
     "renpy_mod.remove_failed": "Could not remove {filename}: {error}",
     "renpy_mod.problem_missing": "Universal Ren'Py Mod ({filename}) is missing from the game/ folder.",
+    "renpy_tb.problem_missing": "Ren'Py Textbox Editor ({filename}) is missing from the game/ folder.",
+    "renpy_tb.cat.box_opacity": "box opacity",
+    "renpy_tb.cat.font": "font",
+    "renpy_tb.cat.font_size": "font size",
+    "renpy_tb.cat.text_outline": "outline/shadow",
+    "renpy_tb.cat.text_color": "text/box color",
     # -- pe --------------------------------------------------------------
     "pe.unknown_arch": "unknown",
     "pe.empty_file": "empty file: {path}",
@@ -749,6 +786,8 @@ _EN: dict[str, str] = {
     "cli.info.rpgm_plugin": "RPGM Plugin ...: {path} (hide textbox with H)",
     "cli.info.nwjs": "Current NW.js .: {value}",
     "cli.info.renpy_urm": "Ren'Py Mod ....: {dir}/{file} ({state})",
+    "cli.info.renpy_tb": "Ren'Py Textbox : {dir}/{file} ({state})",
+    "cli.info.renpy_tb_existing": "Built-in UI ...: detected ({categories})",
     "cli.info.active": "active",
     "cli.info.notes": "Notes:",
     "cli.info.warnings": "Warnings:",
@@ -763,6 +802,7 @@ _EN: dict[str, str] = {
     "cli.install.techniques": "  Techniques ...: {value}",
     "cli.install.rpgm_plugins": "  RPGM Plugins .: {value}",
     "cli.install.renpy_urm": "  Ren'Py Mod ...: {value}{ver}",
+    "cli.install.renpy_tb": "  Ren'Py Textbox: {value}",
     "cli.install.launcher": "  Launcher .....: {value}",
     "cli.uninstall.not_found": "Game is not in the AniShade library.",
     "cli.uninstall.done": "Removed {count} file(s).",
@@ -777,6 +817,8 @@ _EN: dict[str, str] = {
     "cli.urm.cache_ready": "Cache ready: Universal Ren'Py Mod {version} in {folder}",
     "cli.urm.enabled": "Universal Ren'Py Mod enabled: {path}",
     "cli.urm.disabled": "Universal Ren'Py Mod disabled.",
+    "cli.renpy_tb.enabled": "Ren'Py Textbox Editor enabled: {path}",
+    "cli.renpy_tb.disabled": "Ren'Py Textbox Editor disabled.",
     "cli.error_prefix": "ERROR: {error}",
     "cli.help.info": "analyze an executable",
     "cli.help.install": "install ReShade + Anime4K",
@@ -786,6 +828,7 @@ _EN: dict[str, str] = {
     "cli.help.no_alt_skip": "do not install the no-Alt-skip plugin on RPG Maker MV/MZ games",
     "cli.help.no_save_slots": "do not install the 100 save slots plugin on RPG Maker MV/MZ games",
     "cli.help.renpy_urm": "install or remove Universal Ren'Py Mod (0x52_URM.rpa) on Ren'Py games",
+    "cli.help.renpy_tb": "install or remove Live Textbox Editor (zz_anishade_textbox.rpy) on Ren'Py games",
     "cli.help.uninstall": "remove ReShade installed by AniShade",
     "cli.help.variants": "list available shader variants",
     "cli.help.cache": "manage the ReShade cache",
@@ -802,6 +845,9 @@ _EN: dict[str, str] = {
     "cli.help.urm_enable": "install 0x52_URM.rpa into the Ren'Py game/ folder",
     "cli.help.urm_disable": "remove 0x52_URM.rpa from the Ren'Py game",
     "cli.help.urm_cache": "list or download Universal Ren'Py Mod into the cache",
+    "cli.help.renpy_tb_cmd": "manage AniShade Live Textbox Editor plugin on Ren'Py games",
+    "cli.help.renpy_tb_enable": "install zz_anishade_textbox.rpy into the Ren'Py game/ folder",
+    "cli.help.renpy_tb_disable": "remove zz_anishade_textbox.rpy from the Ren'Py game",
 }
 
 
@@ -942,6 +988,28 @@ _PT_BR: dict[str, str] = {
         "Desativado — baixa {filename} de 0x52.dev uma única vez, salva em cache "
         "e instala em {game_dir}/."
     ),
+    "renpy.tb_title": "Editor de Caixa de Texto ao vivo (Shift+T / F8)",
+    "renpy.tb_tooltip": (
+        "Instala ou remove zz_anishade_textbox.rpy imediatamente na pasta game/. "
+        "Menu flutuante não intrusivo sobre a cena atual do jogo para ajustar fonte, "
+        "tamanho, contorno, sombra e opacidade/cor da caixa com prévia ao vivo."
+    ),
+    "renpy.tb_active": (
+        "Ativo ({game_dir}/{filename}). Pressione {hotkey} no jogo para abrir o editor "
+        "flutuante sobre a cena atual (mantém o padrão do jogo até você editar)."
+    ),
+    "renpy.tb_not_installed_yet": (
+        "Não instalado ainda — ative o interruptor agora ou ele será instalado junto com o ReShade."
+    ),
+    "renpy.tb_disabled": (
+        "Desativado — ative para instalar {filename} em {game_dir}/. "
+        "Pressione {hotkey} no jogo para ajustar fonte, sombra, contorno e opacidade ao vivo."
+    ),
+    "renpy.tb_existing_detected": (
+        "Configurações nativas detectadas no jogo ({categories}) — confira o menu de "
+        "Preferências do jogo primeiro; você ainda pode ativar este plugin se quiser extras."
+    ),
+    "renpy.tb_existing_evidence": "Detectado nos scripts do jogo:\n{evidence}",
     # -- shader card -----------------------------------------------------
     "shader.title": "Shaders Anime4K (Restore)",
     "shader.intro": (
@@ -996,6 +1064,7 @@ _PT_BR: dict[str, str] = {
     "install.rpgm_hide_short": "Ocultar texto (H)",
     "install.rpgm_no_alt_short": "Sem pular com Alt",
     "install.rpgm_slots_short": "100 slots de save",
+    "install.renpy_tb_short": "Editor de Texto ({hotkey})",
     "install.will_install_plural": "serão instalados com o ReShade",
     "install.disabled_plural": "desativados",
     "install.plugins_js_not_found": "plugins.js não encontrado",
@@ -1031,6 +1100,7 @@ _PT_BR: dict[str, str] = {
     "dialog.install_success_plugin_slots": "• Plugin RPG Maker: {file} (100 slots de save)\n",
     "dialog.install_success_plugin_other": "• Plugin RPG Maker: {file}\n",
     "dialog.install_success_renpy_urm": "• Mod Ren'Py: Universal Ren'Py Mod{ver} ({file})\n",
+    "dialog.install_success_renpy_tb": "• Plugin Ren'Py: {file} (Editor de Caixa de Texto — {hotkey})\n",
     "dialog.install_success_footer": "Abra o jogo e pressione Home para abrir o overlay do ReShade.",
     "dialog.install_success_launcher": "\n\nLauncher criado: {launcher}",
     "dialog.uninstall_title": "Desinstalar",
@@ -1135,6 +1205,7 @@ _PT_BR: dict[str, str] = {
     "settings.rpgm_no_alt": "Impedir tecla Alt / Alt+Tab de pular texto no RPG Maker MV/MZ",
     "settings.rpgm_save_slots": "Expandir para 100 slots de save no RPG Maker MV/MZ",
     "settings.renpy_urm": "Instalar Universal Ren'Py Mod (0x52_URM.rpa) em novos jogos Ren'Py",
+    "settings.renpy_textbox": "Instalar Editor de Caixa de Texto (zz_anishade_textbox.rpy) em novos jogos Ren'Py",
     "settings.app_data": "Dados do app: {path}",
     "settings.about": (
         "AniShade não redistribui binários. O ReShade é baixado de reshade.me, "
@@ -1336,6 +1407,8 @@ _PT_BR: dict[str, str] = {
     "installer.urm_install_warn": "Não foi possível instalar o Universal Ren'Py Mod: {error}",
     "installer.urm_install_log_warn": "Aviso: falha ao instalar Universal Ren'Py Mod ({error}).",
     "installer.urm_removed": "Universal Ren'Py Mod removido: {files}.",
+    "installer.renpy_tb_installed": "Editor de Caixa de Texto Ren'Py instalado em {path}.",
+    "installer.renpy_tb_removed": "Editor de Caixa de Texto Ren'Py removido: {files}.",
     "installer.done": "Instalação concluída.",
     "installer.no_manifest": (
         "Não há registro de instalação do AniShade para este jogo. "
@@ -1363,6 +1436,10 @@ _PT_BR: dict[str, str] = {
     "installer.urm_enabled": "Universal Ren'Py Mod {version} ativado em {path}.",
     "installer.urm_removed_list": "Universal Ren'Py Mod removido ({files}).",
     "installer.urm_disabled": "Universal Ren'Py Mod desativado.",
+    "installer.game_running_renpy_tb": "{exe} está em execução. Feche o jogo antes de alterar o Editor de Caixa de Texto.",
+    "installer.renpy_tb_enabled": "Editor de Caixa de Texto Ren'Py ativado em {path}.",
+    "installer.renpy_tb_removed_list": "Editor de Caixa de Texto Ren'Py removido ({files}).",
+    "installer.renpy_tb_disabled": "Editor de Caixa de Texto Ren'Py desativado.",
     "installer.dll_realigned": "DLL do ReShade ({dll}) atualizada para {bits} bits.",
     "installer.reshade_reinstall_needed": "ReShade instalado precisa ser reinstalado ({error}).",
     # -- reshade ---------------------------------------------------------
@@ -1473,6 +1550,12 @@ _PT_BR: dict[str, str] = {
     "renpy_mod.modified_backed_up": "{filename} modificado foi salvo em backup antes de remover: {backup}",
     "renpy_mod.remove_failed": "Não foi possível remover {filename}: {error}",
     "renpy_mod.problem_missing": "Mod Universal Ren'Py Mod ({filename}) ausente na pasta game/.",
+    "renpy_tb.problem_missing": "Editor de Caixa de Texto Ren'Py ({filename}) ausente na pasta game/.",
+    "renpy_tb.cat.box_opacity": "opacidade da caixa",
+    "renpy_tb.cat.font": "fonte",
+    "renpy_tb.cat.font_size": "tamanho da fonte",
+    "renpy_tb.cat.text_outline": "contorno/sombra",
+    "renpy_tb.cat.text_color": "cor do texto/caixa",
     # -- pe --------------------------------------------------------------
     "pe.unknown_arch": "desconhecido",
     "pe.empty_file": "arquivo vazio: {path}",
@@ -1494,6 +1577,8 @@ _PT_BR: dict[str, str] = {
     "cli.info.rpgm_plugin": "Plugin RPGM ...: {path} (ocultar caixa de texto com H)",
     "cli.info.nwjs": "NW.js atual ...: {value}",
     "cli.info.renpy_urm": "Mod Ren'Py ....: {dir}/{file} ({state})",
+    "cli.info.renpy_tb": "Texto Ren'Py ..: {dir}/{file} ({state})",
+    "cli.info.renpy_tb_existing": "UI nativa .....: detectada ({categories})",
     "cli.info.active": "ativo",
     "cli.info.notes": "Notas:",
     "cli.info.warnings": "Avisos:",
@@ -1508,6 +1593,7 @@ _PT_BR: dict[str, str] = {
     "cli.install.techniques": "  Técnicas .....: {value}",
     "cli.install.rpgm_plugins": "  Plugins RPGM .: {value}",
     "cli.install.renpy_urm": "  Mod Ren'Py ...: {value}{ver}",
+    "cli.install.renpy_tb": "  Texto Ren'Py .: {value}",
     "cli.install.launcher": "  Launcher .....: {value}",
     "cli.uninstall.not_found": "Jogo não está na biblioteca do AniShade.",
     "cli.uninstall.done": "Removidos {count} arquivos.",
@@ -1522,6 +1608,8 @@ _PT_BR: dict[str, str] = {
     "cli.urm.cache_ready": "Cache pronto: Universal Ren'Py Mod {version} em {folder}",
     "cli.urm.enabled": "Universal Ren'Py Mod ativado: {path}",
     "cli.urm.disabled": "Universal Ren'Py Mod desativado.",
+    "cli.renpy_tb.enabled": "Editor de Caixa de Texto Ren'Py ativado: {path}",
+    "cli.renpy_tb.disabled": "Editor de Caixa de Texto Ren'Py desativado.",
     "cli.error_prefix": "ERRO: {error}",
     "cli.help.info": "analisa um executável",
     "cli.help.install": "instala ReShade + Anime4K",
@@ -1531,6 +1619,7 @@ _PT_BR: dict[str, str] = {
     "cli.help.no_alt_skip": "não instala o plugin que impede Alt/Alt+Tab de pular texto em jogos RPG Maker MV/MZ",
     "cli.help.no_save_slots": "não instala o plugin que expande para 100 slots de save em jogos RPG Maker MV/MZ",
     "cli.help.renpy_urm": "instala ou remove o Universal Ren'Py Mod (0x52_URM.rpa) em jogos Ren'Py",
+    "cli.help.renpy_tb": "instala ou remove o Editor de Caixa de Texto (zz_anishade_textbox.rpy) em jogos Ren'Py",
     "cli.help.uninstall": "remove o ReShade instalado pelo AniShade",
     "cli.help.variants": "lista as variantes disponíveis",
     "cli.help.cache": "gerencia o cache do ReShade",
@@ -1547,6 +1636,9 @@ _PT_BR: dict[str, str] = {
     "cli.help.urm_enable": "instala 0x52_URM.rpa na pasta game/ do jogo Ren'Py",
     "cli.help.urm_disable": "remove 0x52_URM.rpa do jogo Ren'Py",
     "cli.help.urm_cache": "lista ou baixa o Universal Ren'Py Mod para o cache",
+    "cli.help.renpy_tb_cmd": "gerencia o plugin Editor de Caixa de Texto do AniShade em jogos Ren'Py",
+    "cli.help.renpy_tb_enable": "instala zz_anishade_textbox.rpy na pasta game/ do jogo Ren'Py",
+    "cli.help.renpy_tb_disable": "remove zz_anishade_textbox.rpy do jogo Ren'Py",
 }
 
 

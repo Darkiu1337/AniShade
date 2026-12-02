@@ -9,7 +9,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import anime4k, detect, nwjs, paths, pe, renpy, reshade, rpgmaker, winapi
+from . import anime4k, detect, nwjs, paths, pe, renpy, renpy_textbox, reshade, rpgmaker, winapi
 from .i18n import tr
 from .store import Game, Store
 
@@ -47,6 +47,7 @@ class InstallOptions:
     rpgmaker_no_alt_skip: bool = True
     rpgmaker_save_slots_100: bool = True
     renpy_urm: bool = False
+    renpy_textbox: bool = False
     urm_version: str = ""
     hide_splash: bool = True
 
@@ -67,6 +68,7 @@ class InstallReport:
     rpgmaker_plugins: list[str] = field(default_factory=list)
     renpy_urm: str = ""
     renpy_urm_version: str = ""
+    renpy_textbox: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -186,6 +188,42 @@ def _extract_manifest_renpy_urm(manifest: dict, identifier: str) -> dict:
 def is_renpy_urm_active(game_dir: Path) -> bool:
     """True when 0x52_URM.rpa is currently present in the game's Ren'Py game/ folder."""
     return renpy.is_urm_active(game_dir)
+
+
+def renpy_textbox_meta_path(identifier: str) -> Path:
+    return paths.GAME_DATA_DIR / f"{identifier}.renpy_textbox.json"
+
+
+def load_renpy_textbox_meta(identifier: str) -> dict:
+    """Load per-game Ren'Py Textbox Editor plugin metadata."""
+    try:
+        raw = json.loads(renpy_textbox_meta_path(identifier).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def save_renpy_textbox_meta(identifier: str, data: dict) -> None:
+    if not data or not data.get("rpy_path"):
+        renpy_textbox_meta_path(identifier).unlink(missing_ok=True)
+        return
+    paths.GAME_DATA_DIR.mkdir(parents=True, exist_ok=True)
+    renpy_textbox_meta_path(identifier).write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
+def _extract_manifest_renpy_textbox(manifest: dict, identifier: str) -> dict:
+    stored = load_renpy_textbox_meta(identifier)
+    if stored.get("rpy_path"):
+        return stored
+    raw = manifest.get("renpy_textbox_meta")
+    if isinstance(raw, dict) and raw.get("rpy_path"):
+        return raw
+    return {}
+
+
+def is_renpy_textbox_active(game_dir: Path) -> bool:
+    """True when zz_anishade_textbox.rpy is currently present in the game's Ren'Py game/ folder."""
+    return renpy_textbox.is_textbox_active(game_dir)
 
 
 def _rel(path: Path, base: Path) -> str:
@@ -611,6 +649,38 @@ def install(
             log(tr("installer.urm_removed", files=", ".join(removed_urm)))
     save_renpy_meta(game.id, active_urm)
 
+    # 8. Ren'Py Live Textbox Editor plugin (zz_anishade_textbox.rpy)
+    prev_tb = _extract_manifest_renpy_textbox(previous_manifest, game.id)
+    want_tb = bool(options.renpy_textbox and renpy.is_supported_engine(analysis.engine.key))
+    active_tb: dict = {}
+    renpy_textbox_path = ""
+    if want_tb:
+        tb_result = renpy_textbox.install_textbox_plugin(
+            game_dir,
+            write_fn=_safe_write,
+            backup_fn=lambda src, label: _backup(game.id, src, label),
+            existing_meta=prev_tb,
+        )
+        if tb_result.installed:
+            active_tb = tb_result.to_manifest()
+            renpy_textbox_path = tb_result.rpy_path
+            if tb_result.backup_path and tb_result.backup_path != prev_tb.get("backup_path"):
+                backups.append(tb_result.backup_path)
+            log(tr("installer.renpy_tb_installed", path=tb_result.rpy_path))
+        elif tb_result.warning:
+            warnings.append(tb_result.warning)
+            log(tr("installer.warning_prefix", warning=tb_result.warning))
+    elif prev_tb:
+        removed_tb = renpy_textbox.uninstall_textbox_plugin(
+            game_dir,
+            prev_tb,
+            backup_fn=lambda src, label: _backup(game.id, src, label),
+            log=log,
+        )
+        if removed_tb:
+            log(tr("installer.renpy_tb_removed", files=", ".join(removed_tb)))
+    save_renpy_textbox_meta(game.id, active_tb)
+
     manifest = {
         "game_id": game.id,
         "exe": str(exe),
@@ -638,6 +708,8 @@ def install(
         "rpgmaker_plugins": active_plugins,
         "renpy_urm": bool(active_urm),
         "renpy_urm_meta": active_urm,
+        "renpy_textbox": bool(active_tb),
+        "renpy_textbox_meta": active_tb,
     }
     save_manifest(game.id, manifest)
 
@@ -655,6 +727,7 @@ def install(
     game.rpgmaker_no_alt_skip = options.rpgmaker_no_alt_skip
     game.rpgmaker_save_slots_100 = options.rpgmaker_save_slots_100
     game.renpy_urm = options.renpy_urm
+    game.renpy_textbox = options.renpy_textbox
     store.save_games()
 
     log(tr("installer.done"))
@@ -673,6 +746,7 @@ def install(
         rpgmaker_plugins=installed_plugin_paths,
         renpy_urm=renpy_urm_path,
         renpy_urm_version=renpy_urm_version,
+        renpy_textbox=renpy_textbox_path,
     )
 
 
@@ -783,6 +857,18 @@ def uninstall(store: Store, game: Game, status=None) -> list[str]:
         )
         renpy_meta_path(game.id).unlink(missing_ok=True)
 
+    tb_meta = _extract_manifest_renpy_textbox(manifest, game.id)
+    if tb_meta:
+        removed.extend(
+            renpy_textbox.uninstall_textbox_plugin(
+                game_dir,
+                tb_meta,
+                backup_fn=lambda src, label: _backup(game.id, src, label),
+                log=log,
+            )
+        )
+        renpy_textbox_meta_path(game.id).unlink(missing_ok=True)
+
     for name in (anime4k.PRESET_NAME, "AniShade-Launch.bat", "AniShade-Iniciar.bat"):
         leftover = game_dir / name
         if leftover.is_file():
@@ -807,10 +893,12 @@ class InstallState:
     shaders_ok: bool = False
     plugin_ok: bool = True
     urm_ok: bool = True
+    textbox_ok: bool = True
     dll_name: str = ""
     reshade_version: str = ""
     rpgmaker_plugin: str = ""
     renpy_urm: str = ""
+    renpy_textbox: str = ""
     techniques: list[str] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
 
@@ -864,6 +952,13 @@ def inspect(game: Game) -> InstallState:
         urm_ok, urm_problems = renpy.inspect_urm(game_dir, urm_meta)
         state.urm_ok = urm_ok
         state.problems.extend(urm_problems)
+
+    tb_meta = _extract_manifest_renpy_textbox(manifest, game.id)
+    if tb_meta:
+        state.renpy_textbox = str(tb_meta.get("rpy_path") or "")
+        tb_ok, tb_problems = renpy_textbox.inspect_textbox_plugin(game_dir, tb_meta)
+        state.textbox_ok = tb_ok
+        state.problems.extend(tb_problems)
 
     try:
         text = preset_path.read_text(encoding="utf-8", errors="ignore")
@@ -1094,6 +1189,69 @@ def set_renpy_urm(
         log(tr("installer.urm_removed_list", files=", ".join(removed)))
     else:
         log(tr("installer.urm_disabled"))
+    return ""
+
+
+def set_renpy_textbox(
+    store: Store,
+    game: Game,
+    enabled: bool,
+    status=None,
+) -> str:
+    """Immediately install or remove the Ren'Py Textbox Editor plugin (zz_anishade_textbox.rpy)."""
+    def log(message: str) -> None:
+        if status:
+            status(message)
+
+    exe = game.exe_path
+    if not exe.is_file():
+        raise InstallError(tr("installer.exe_not_found", exe=exe))
+    if winapi.process_running(exe.name):
+        raise GameRunningError(tr("installer.game_running_renpy_tb", exe=exe.name))
+
+    game_dir = exe.parent
+    manifest = load_manifest(game.id)
+    prev_tb = _extract_manifest_renpy_textbox(manifest, game.id)
+
+    if enabled:
+        if renpy.find_game_dir(game_dir) is None:
+            raise InstallError(tr("installer.renpy_game_dir_missing"))
+        result = renpy_textbox.install_textbox_plugin(
+            game_dir,
+            write_fn=_safe_write,
+            backup_fn=lambda src, label: _backup(game.id, src, label),
+            existing_meta=prev_tb,
+        )
+        if not result.installed:
+            raise InstallError(result.warning or tr("installer.renpy_game_dir_missing_short"))
+        meta = result.to_manifest()
+        save_renpy_textbox_meta(game.id, meta)
+        if manifest:
+            manifest["renpy_textbox"] = True
+            manifest["renpy_textbox_meta"] = meta
+            save_manifest(game.id, manifest)
+        game.renpy_textbox = True
+        store.save_games()
+        log(tr("installer.renpy_tb_enabled", path=result.rpy_path))
+        return result.rpy_path
+
+    removed = renpy_textbox.uninstall_textbox_plugin(
+        game_dir,
+        prev_tb,
+        backup_fn=lambda src, label: _backup(game.id, src, label),
+        log=log,
+    )
+    save_renpy_textbox_meta(game.id, {})
+    if manifest:
+        manifest["renpy_textbox"] = False
+        manifest["renpy_textbox_meta"] = {}
+        save_manifest(game.id, manifest)
+    game.renpy_textbox = False
+    store.save_games()
+    if removed:
+        log(tr("installer.renpy_tb_removed_list", files=", ".join(removed)))
+    else:
+        log(tr("installer.renpy_tb_disabled"))
     return ""
 
 

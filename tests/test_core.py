@@ -17,7 +17,19 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from anishade import anime4k, detect, engines, installer, nwjs, paths, pe, renpy, reshade, rpgmaker  # noqa: E402
+from anishade import (  # noqa: E402
+    anime4k,
+    detect,
+    engines,
+    installer,
+    nwjs,
+    paths,
+    pe,
+    renpy,
+    renpy_textbox,
+    reshade,
+    rpgmaker,
+)
 from anishade.installer import InstallOptions  # noqa: E402
 from anishade.store import Game, game_id_for  # noqa: E402
 
@@ -1317,6 +1329,340 @@ class RenpyUrmTests(unittest.TestCase):
         self.assertTrue((game_dir / "game" / renpy.URM_FILENAME).is_file())
         installer.uninstall(store, game)
         self.assertFalse((game_dir / "game" / renpy.URM_FILENAME).exists())
+
+
+class RenpyTextboxTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.base = Path(self.temp.name)
+        for patch in (
+            mock.patch.object(paths, "DATA_DIR", self.base / "data"),
+            mock.patch.object(paths, "GAME_DATA_DIR", self.base / "data" / "games"),
+            mock.patch.object(paths, "BACKUP_DIR", self.base / "data" / "backups"),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def _make_renpy_game(self, folder_name: str = "My RenPy TB VN") -> tuple[Path, Game]:
+        game_dir = self.base / folder_name
+        (game_dir / "game").mkdir(parents=True)
+        (game_dir / "renpy" / "common").mkdir(parents=True)
+        (game_dir / "game" / "script.rpyc").write_bytes(b"RENPY")
+        (game_dir / "renpy" / "common" / "00start.rpy").write_text("# renpy\n", encoding="utf-8")
+        game = make_game(game_dir, name=folder_name)
+        game.engine_key = "renpy"
+        return game_dir, game
+
+    def _extract_init_python_block(self) -> str:
+        import textwrap
+
+        lines = renpy_textbox.TEXTBOX_PLUGIN_SOURCE.splitlines()
+        start = next(i for i, line in enumerate(lines) if line.startswith("init 1100 python in anishade_tb:")) + 1
+        body: list[str] = []
+        for line in lines[start:]:
+            if line and not line.startswith((" ", "\t")):
+                break
+            body.append(line)
+        return textwrap.dedent("\n".join(body))
+
+    def test_embedded_rpy_python_block_is_py2_and_py3_safe(self) -> None:
+        import ast
+
+        self.assertNotIn("\t", renpy_textbox.TEXTBOX_PLUGIN_SOURCE)
+        code = self._extract_init_python_block()
+        tree = ast.parse(code, filename=renpy_textbox.PLUGIN_FILENAME)
+        for node in ast.walk(tree):
+            self.assertNotIsInstance(node, ast.JoinedStr, "f-strings break Ren'Py 7 (Python 2.7)")
+            self.assertNotIsInstance(node, ast.AnnAssign, "type annotations break Ren'Py 7 (Python 2.7)")
+            self.assertNotIsInstance(node, ast.Nonlocal, "nonlocal breaks Ren'Py 7 (Python 2.7)")
+            self.assertNotIsInstance(node, ast.AsyncFunctionDef)
+            if isinstance(node, ast.FunctionDef):
+                self.assertIsNone(node.returns, "return annotations break Python 2.7")
+                for arg in node.args.args:
+                    self.assertIsNone(arg.annotation, "arg annotations break Python 2.7")
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "super":
+                self.assertTrue(node.args, "zero-arg super() breaks Python 2.7")
+
+        self.assertIn("screen anishade_textbox_editor():", renpy_textbox.TEXTBOX_PLUGIN_SOURCE)
+        self.assertIn('key "anishade_textbox_toggle"', renpy_textbox.TEXTBOX_PLUGIN_SOURCE)
+
+    def test_embedded_plugin_runtime_applies_compares_and_restores_styles_losslessly(self) -> None:
+        import types
+
+        code = self._extract_init_python_block()
+
+        class FakeStyleObj:
+            def __init__(self, **defaults) -> None:
+                self.properties = [dict(defaults)]
+                self._defaults = dict(defaults)
+
+            def __getattr__(self, name: str):
+                for entry in reversed(self.properties):
+                    if name in entry:
+                        return entry[name]
+                return None
+
+            def __setattr__(self, name: str, value) -> None:
+                if name in ("properties", "_defaults"):
+                    object.__setattr__(self, name, value)
+                else:
+                    self.properties[-1][name] = value
+
+        class FakeStyleMgr:
+            def __init__(self) -> None:
+                self._styles = {
+                    "default": FakeStyleObj(font="DejaVuSans.ttf", size=24, color="#ffffff"),
+                    "window": FakeStyleObj(background="gui/textbox.png", yoffset=0),
+                    "namebox": FakeStyleObj(background="gui/namebox.png"),
+                    "say_dialogue": FakeStyleObj(
+                        font="game_font.ttf",
+                        size=26,
+                        color="#f0f0f0",
+                        outlines=[(1, "#000000", 0, 0)],
+                        drop_shadow=(1, 1),
+                        xoffset=0,
+                        yoffset=0,
+                    ),
+                    "say_label": FakeStyleObj(font="game_font.ttf", size=30, color="#ffccaa"),
+                }
+                self.rebuilds = 0
+
+            def exists(self, name: str) -> bool:
+                return name in self._styles
+
+            def rebuild(self) -> None:
+                self.rebuilds += 1
+
+            def __getattr__(self, name: str):
+                return self._styles[name]
+
+        class FakePersistent:
+            def __init__(self) -> None:
+                self.textbox_opacity = 0.8
+
+        class FakeBarValue:
+            pass
+
+        class FakeAdjustment:
+            def __init__(self, range, value, changed, step=1) -> None:  # noqa: A002
+                self.range = range
+                self.value = value
+                self.changed = changed
+                self.step = step
+
+        store_mod = types.ModuleType("store")
+        store_mod.persistent = FakePersistent()
+        store_mod.style = FakeStyleMgr()
+        store_mod.config = types.SimpleNamespace(
+            searchpath=[],
+            keymap={},
+            underlay=[],
+            after_load_callbacks=[],
+            start_callbacks=[],
+            screen_width=1920,
+            screen_height=1080,
+        )
+        store_mod.Solid = lambda col: ("Solid", col)
+        store_mod.Transform = lambda child, **kw: ("Transform", child, kw)
+        store_mod.TintMatrix = lambda col: ("TintMatrix", col)
+        store_mod.BarValue = FakeBarValue
+        store_mod.ui = types.SimpleNamespace(adjustment=FakeAdjustment)
+
+        active_screens: set[str] = set()
+        restarts = [0]
+
+        renpy_mod = types.ModuleType("renpy")
+        renpy_mod.list_files = lambda: ["fonts/CustomSans.ttf", "gui/textbox.png"]
+        renpy_mod.loadable = lambda fn: fn in ("DejaVuSans.ttf", "fonts/CustomSans.ttf")
+        renpy_mod.easy = types.SimpleNamespace(displayable=lambda d: ("Disp", d))
+        renpy_mod.loader = types.SimpleNamespace(load=lambda _fn: (_ for _ in ()).throw(OSError("no sys")))
+        renpy_mod.Keymap = lambda **kw: ("Keymap", kw)
+        renpy_mod.clear_keymap_cache = lambda: None
+        renpy_mod.get_screen = lambda name: name if name in active_screens else None
+        renpy_mod.show_screen = lambda name: active_screens.add(name)
+        renpy_mod.hide_screen = lambda name: active_screens.discard(name)
+        renpy_mod.restart_interaction = lambda: restarts.__setitem__(0, restarts[0] + 1)
+
+        ns: dict = {}
+        with mock.patch.dict(sys.modules, {"renpy": renpy_mod, "store": store_mod}):
+            exec(compile(code, renpy_textbox.PLUGIN_FILENAME, "exec"), ns)  # noqa: S102
+
+            # 1. Boot with defaults: game styles remain untouched, hotkey & callbacks registered
+            self.assertEqual(store_mod.style.window.background, "gui/textbox.png")
+            self.assertEqual(store_mod.style.say_dialogue.font, "game_font.ttf")
+            self.assertEqual(store_mod.style.say_dialogue.size, 26)
+            self.assertTrue(store_mod.config.underlay)
+            self.assertIn(ns["apply_styles"], store_mod.config.after_load_callbacks)
+            self.assertIn("textbox_opacity", ns["get_existing_game_keys"]())
+            font_paths = [p for p, _l, _g in ns["get_fonts"]()]
+            self.assertIn("fonts/CustomSans.ttf", font_paths)
+
+            # 2. Apply font, size, color, opacity, outline + soft shadow, box alpha
+            ns["set_opt"]("font", "fonts/CustomSans.ttf")
+            ns["set_opt"]("size_offset", 4)
+            ns["set_opt"]("text_color", "#fff6e5")
+            ns["set_opt"]("text_alpha", 90)
+            ns["set_opt"]("outline_size", 2)
+            ns["set_opt"]("shadow_mode", "on")
+            ns["set_opt"]("box_alpha", 50)
+            ns["set_opt"]("box_yoffset", -20)
+
+            self.assertEqual(store_mod.style.say_dialogue.font, "fonts/CustomSans.ttf")
+            self.assertEqual(store_mod.style.say_dialogue.size, 30)
+            self.assertEqual(store_mod.style.say_dialogue.color, "#fff6e5e6")
+            self.assertEqual(store_mod.style.say_label.font, "fonts/CustomSans.ttf")
+            self.assertIsNone(store_mod.style.say_dialogue.drop_shadow)
+            self.assertEqual(len(store_mod.style.say_dialogue.outlines), 3)
+            self.assertEqual(store_mod.style.window.background[0], "Transform")
+            self.assertAlmostEqual(store_mod.style.window.background[2]["alpha"], 0.5)
+            self.assertEqual(store_mod.style.window.yoffset, -20)
+
+            # 3. Compare Original restores exact game defaults, toggling back re-applies
+            ns["toggle_compare"]()
+            self.assertEqual(store_mod.style.window.background, "gui/textbox.png")
+            self.assertEqual(store_mod.style.say_dialogue.font, "game_font.ttf")
+            self.assertEqual(store_mod.style.say_dialogue.size, 26)
+            ns["toggle_compare"]()
+            self.assertEqual(store_mod.style.say_dialogue.font, "fonts/CustomSans.ttf")
+
+            # 4. BarValue slider updates persistent and styles immediately
+            adj = ns["bar_value"]("box_alpha", 0, 100, 1).get_adjustment()
+            adj.changed(75)
+            self.assertEqual(ns["get_opt"]("box_alpha"), 75)
+            self.assertAlmostEqual(store_mod.style.window.background[2]["alpha"], 0.75)
+
+            # 5. Preset & Reset All
+            ns["apply_preset"]("floating")
+            self.assertIsNone(store_mod.style.window.background)
+            self.assertIsNone(store_mod.style.namebox.background)
+            ns["reset_all"]()
+            self.assertEqual(store_mod.style.window.background, "gui/textbox.png")
+            self.assertEqual(store_mod.style.namebox.background, "gui/namebox.png")
+            self.assertEqual(store_mod.style.say_dialogue.font, "game_font.ttf")
+            self.assertEqual(store_mod.style.say_dialogue.size, 26)
+
+            # 6. Auto sample textbox only when say screen is not active
+            ns["open_editor"]()
+            self.assertTrue(ns["show_sample"])
+            ns["close_editor"]()
+            active_screens.add("say")
+            ns["open_editor"]()
+            self.assertFalse(ns["show_sample"])
+
+    def test_detect_existing_textbox_settings_from_rpy_rpyc_and_rpa(self) -> None:
+        import pickle
+        import struct
+        import zlib
+
+        # 1. Standard Ren'Py template (text speed / auto-forward only) -> no false positive
+        game_dir_clean, _ = self._make_renpy_game("Clean RenPy")
+        (game_dir_clean / "game" / "screens.rpy").write_text(
+            'screen preferences():\n'
+            '    bar value Preference("text speed")\n'
+            '    bar value Preference("auto-forward time")\n'
+            '    # persistent.textbox_opacity commented out\n',
+            encoding="utf-8",
+        )
+        clean_res = renpy_textbox.detect_existing_textbox_settings(game_dir_clean)
+        self.assertFalse(clean_res.detected)
+
+        # Installing AniShade's own plugin must NOT trigger self-detection
+        renpy_textbox.install_textbox_plugin(game_dir_clean)
+        self.assertFalse(renpy_textbox.detect_existing_textbox_settings(game_dir_clean).detected)
+
+        # 2. Unpacked .rpy with textbox opacity & font size
+        game_dir_rpy, _ = self._make_renpy_game("Rpy Custom Prefs")
+        (game_dir_rpy / "game" / "screens.rpy").write_text(
+            'screen preferences():\n'
+            '    label _("Textbox Opacity")\n'
+            '    bar value FieldValue(persistent, "textbox_opacity", 1.0)\n'
+            '    bar value Preference("font size")\n',
+            encoding="utf-8",
+        )
+        rpy_res = renpy_textbox.detect_existing_textbox_settings(game_dir_rpy)
+        self.assertTrue(rpy_res.detected)
+        self.assertIn("box_opacity", rpy_res.categories)
+        self.assertIn("font_size", rpy_res.categories)
+
+        # 3. Compiled .rpyc (real RENPY RPC2 header + zlib slot 1)
+        game_dir_rpyc, _ = self._make_renpy_game("Rpyc Custom Prefs")
+        payload = zlib.compress(b"\x80\x02persistent\x00textbox_alpha\x00text_outline\x00FieldValue")
+        header = b"RENPY RPC2" + struct.pack("<III", 1, 10 + 24, len(payload)) + struct.pack("<III", 0, 0, 0)
+        (game_dir_rpyc / "game" / "screens.rpyc").write_bytes(header + payload)
+        rpyc_res = renpy_textbox.detect_existing_textbox_settings(game_dir_rpyc)
+        self.assertTrue(rpyc_res.detected)
+        self.assertIn("box_opacity", rpyc_res.categories)
+        self.assertIn("text_outline", rpyc_res.categories)
+
+        # 4. Packed RPA-3.0 archive containing screens.rpy
+        game_dir_rpa, _ = self._make_renpy_game("Rpa Custom Prefs")
+        script_bytes = (
+            b'screen preferences():\n'
+            b'    textbutton "OpenDyslexic" action Preference("font transform", "opendyslexic")\n'
+            b'    label "Textbox Opacity"\n'
+        )
+        key = 0x12345678
+        header_pad = b"RPA-3.0 0000000000000000 12345678\n"
+        data_offset = len(header_pad)
+        index_offset = data_offset + len(script_bytes)
+        index = {"screens.rpy": [(data_offset ^ key, len(script_bytes) ^ key, b"")]}
+        compressed_idx = zlib.compress(pickle.dumps(index, protocol=2))
+        real_header = f"RPA-3.0 {index_offset:016x} {key:08x}\n".encode("ascii")
+        (game_dir_rpa / "game" / "scripts.rpa").write_bytes(real_header + script_bytes + compressed_idx)
+        rpa_res = renpy_textbox.detect_existing_textbox_settings(game_dir_rpa)
+        self.assertTrue(rpa_res.detected)
+        self.assertIn("box_opacity", rpa_res.categories)
+        self.assertIn("font", rpa_res.categories)
+
+    def test_standalone_toggle_installs_and_cleans_rpyc_on_remove(self) -> None:
+        game_dir, game = self._make_renpy_game("Standalone Textbox")
+        store = StoreStub()
+        self.assertFalse(installer.is_renpy_textbox_active(game_dir))
+
+        rel_path = installer.set_renpy_textbox(store, game, True)
+        self.assertEqual(rel_path, f"game/{renpy_textbox.PLUGIN_FILENAME}")
+        self.assertTrue(installer.is_renpy_textbox_active(game_dir))
+        self.assertTrue(game.renpy_textbox)
+        self.assertEqual(installer.load_manifest(game.id), {})
+
+        # Simulate Ren'Py compiling the .rpy into .rpyc
+        rpyc_path = game_dir / "game" / renpy_textbox.COMPILED_FILENAME
+        rpyc_path.write_bytes(b"RENPY RPC2")
+
+        installer.set_renpy_textbox(store, game, False)
+        self.assertFalse(installer.is_renpy_textbox_active(game_dir))
+        self.assertFalse((game_dir / "game" / renpy_textbox.PLUGIN_FILENAME).exists())
+        self.assertFalse(rpyc_path.exists(), "compiled .rpyc must be removed too")
+        self.assertFalse(game.renpy_textbox)
+        self.assertEqual(installer.load_renpy_textbox_meta(game.id), {})
+
+    @unittest.skipUnless(CACHED is not None, "cache do ReShade vazio")
+    def test_reshade_install_inspect_and_uninstall_with_renpy_textbox(self) -> None:
+        game_dir, game = self._make_renpy_game("RenPy Textbox With ReShade")
+        store = StoreStub()
+        report = installer.install(store, game, InstallOptions(variant="cnn_m", renpy_textbox=True))
+        self.assertEqual(report.renpy_textbox, f"game/{renpy_textbox.PLUGIN_FILENAME}")
+        rpy_path = game_dir / "game" / renpy_textbox.PLUGIN_FILENAME
+        self.assertTrue(rpy_path.is_file())
+
+        state = installer.inspect(game)
+        self.assertTrue(state.textbox_ok)
+        self.assertEqual(state.renpy_textbox, f"game/{renpy_textbox.PLUGIN_FILENAME}")
+
+        # Missing file is flagged by inspect()
+        rpy_path.unlink()
+        missing = installer.inspect(game)
+        self.assertFalse(missing.textbox_ok)
+        self.assertTrue(any(renpy_textbox.PLUGIN_FILENAME in p for p in missing.problems))
+
+        # Reinstall restores it, and uninstall removes both .rpy and .rpyc cleanly
+        installer.install(store, game, InstallOptions(variant="cnn_m", renpy_textbox=True))
+        rpyc_path = game_dir / "game" / renpy_textbox.COMPILED_FILENAME
+        rpyc_path.write_bytes(b"RENPY RPC2")
+        installer.uninstall(store, game)
+        self.assertFalse(rpy_path.exists())
+        self.assertFalse(rpyc_path.exists())
 
 
 class I18nTests(unittest.TestCase):

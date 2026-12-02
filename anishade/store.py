@@ -59,6 +59,7 @@ class Game:
     rpgmaker_no_alt_skip: bool = True
     rpgmaker_save_slots_100: bool = True
     renpy_urm: bool = False
+    renpy_textbox: bool = False
     nwjs_version: str = ""
     user_notes: str = ""
     detected: dict = field(default_factory=dict)
@@ -97,6 +98,7 @@ class Settings:
         self.rpgmaker_no_alt_skip: bool = bool(data.get("rpgmaker_no_alt_skip", True))
         self.rpgmaker_save_slots_100: bool = bool(data.get("rpgmaker_save_slots_100", True))
         self.renpy_urm: bool = bool(data.get("renpy_urm", False))
+        self.renpy_textbox: bool = bool(data.get("renpy_textbox", False))
         self.language: str = i18n.normalize_language(data.get("language"))
         self.theme: str = data.get("theme", "dark")
         self.last_dir: str = data.get("last_dir", "")

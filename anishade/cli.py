@@ -13,7 +13,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from . import anime4k, detect, engines, i18n, installer, nwjs, renpy, reshade
+from . import anime4k, detect, engines, i18n, installer, nwjs, renpy, renpy_textbox, reshade
 from .i18n import tr
 from .store import Game, Store, game_id_for
 
@@ -38,6 +38,26 @@ def _print_analysis(analysis: detect.GameAnalysis) -> None:
     if analysis.renpy_game_dir:
         urm_state = tr("cli.info.active") if renpy.is_urm_active(analysis.game_dir) else tr("detection.not_installed_lower")
         print(tr("cli.info.renpy_urm", dir=analysis.renpy_game_dir, file=renpy.URM_FILENAME, state=urm_state))
+        tb_state = (
+            tr("cli.info.active")
+            if renpy_textbox.is_textbox_active(analysis.game_dir)
+            else tr("detection.not_installed_lower")
+        )
+        print(
+            tr(
+                "cli.info.renpy_tb",
+                dir=analysis.renpy_game_dir,
+                file=renpy_textbox.PLUGIN_FILENAME,
+                state=tb_state,
+            )
+        )
+        if analysis.renpy_textbox_existing.detected:
+            print(
+                tr(
+                    "cli.info.renpy_tb_existing",
+                    categories=analysis.renpy_textbox_existing.summary(),
+                )
+            )
     if analysis.notes:
         print(tr("cli.info.notes"))
         for note in analysis.notes:
@@ -122,6 +142,7 @@ def cmd_install(args: argparse.Namespace) -> int:
         rpgmaker_no_alt_skip=not args.no_alt_skip_plugin,
         rpgmaker_save_slots_100=not args.no_save_slots_plugin,
         renpy_urm=game.renpy_urm if args.renpy_urm is None else bool(args.renpy_urm),
+        renpy_textbox=game.renpy_textbox if args.renpy_textbox is None else bool(args.renpy_textbox),
         urm_version=store.settings.urm_version,
     )
     report = installer.install(
@@ -141,6 +162,8 @@ def cmd_install(args: argparse.Namespace) -> int:
     if report.renpy_urm:
         ver_suffix = f" (v{report.renpy_urm_version})" if report.renpy_urm_version else ""
         print(tr("cli.install.renpy_urm", value=report.renpy_urm, ver=ver_suffix))
+    if report.renpy_textbox:
+        print(tr("cli.install.renpy_tb", value=report.renpy_textbox))
     if report.launcher:
         print(tr("cli.install.launcher", value=report.launcher))
     for warning in report.warnings:
@@ -291,6 +314,37 @@ def cmd_urm(args: argparse.Namespace) -> int:
     return 1
 
 
+def cmd_renpy_textbox(args: argparse.Namespace) -> int:
+    exe = Path(args.exe).resolve()
+    store = Store()
+    game = store.find_by_exe(exe)
+    if game is None:
+        game = _game_from_store(
+            store,
+            exe,
+            argparse.Namespace(variant=None, top_margin=0, aspect=None, api=None, engine=None),
+        )
+    if args.tb_cmd == "enable":
+        result = installer.set_renpy_textbox(
+            store,
+            game,
+            True,
+            status=lambda message: print(f"* {message}"),
+        )
+        print(tr("cli.renpy_tb.enabled", path=result))
+        return 0
+    if args.tb_cmd == "disable":
+        installer.set_renpy_textbox(
+            store,
+            game,
+            False,
+            status=lambda message: print(f"* {message}"),
+        )
+        print(tr("cli.renpy_tb.disabled"))
+        return 0
+    return 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="anishade", description="AniShade - ReShade + Anime4K Restore")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -319,6 +373,12 @@ def build_parser() -> argparse.ArgumentParser:
         action=argparse.BooleanOptionalAction,
         default=None,
         help=tr("cli.help.renpy_urm"),
+    )
+    install.add_argument(
+        "--renpy-textbox",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help=tr("cli.help.renpy_tb"),
     )
     install.set_defaults(func=cmd_install)
 
@@ -386,6 +446,17 @@ def build_parser() -> argparse.ArgumentParser:
     urm_cache.add_argument("--download", action="store_true")
     urm_cache.add_argument("--version", default="")
     urm_cache.set_defaults(func=cmd_urm)
+
+    tb_cmd = sub.add_parser("textbox", help=tr("cli.help.renpy_tb_cmd"))
+    tb_sub = tb_cmd.add_subparsers(dest="tb_cmd", required=True)
+
+    tb_enable = tb_sub.add_parser("enable", help=tr("cli.help.renpy_tb_enable"))
+    tb_enable.add_argument("exe")
+    tb_enable.set_defaults(func=cmd_renpy_textbox)
+
+    tb_disable = tb_sub.add_parser("disable", help=tr("cli.help.renpy_tb_disable"))
+    tb_disable.add_argument("exe")
+    tb_disable.set_defaults(func=cmd_renpy_textbox)
     return parser
 
 

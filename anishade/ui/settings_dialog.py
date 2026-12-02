@@ -281,6 +281,10 @@ class SettingsDialog(QDialog):
         self.renpy_urm_check.setChecked(self.settings.renpy_urm)
         card.add(self.renpy_urm_check)
 
+        self.renpy_textbox_check = QCheckBox(tr("settings.renpy_textbox"))
+        self.renpy_textbox_check.setChecked(self.settings.renpy_textbox)
+        card.add(self.renpy_textbox_check)
+
         divider = Divider()
         card.add(divider)
 
@@ -599,6 +603,7 @@ class SettingsDialog(QDialog):
         self.settings.rpgmaker_no_alt_skip = self.rpgmaker_no_alt_check.isChecked()
         self.settings.rpgmaker_save_slots_100 = self.rpgmaker_save_slots_check.isChecked()
         self.settings.renpy_urm = self.renpy_urm_check.isChecked()
+        self.settings.renpy_textbox = self.renpy_textbox_check.isChecked()
         self.store.save_settings()
         self.accept()
 
