@@ -456,6 +456,36 @@ _EN: dict[str, str] = {
     "settings.urm_ready": "Universal Ren'Py Mod {version} ready in cache.",
     "settings.urm_download_failed_title": "Universal Ren'Py Mod download failed",
     "settings.pruned": "Removed: {items}",
+    "settings.backups_card": "Backups",
+    "settings.backups_present": "{count} backup(s), {files} file(s) ({size}).\nFolder: {folder}",
+    "settings.backups_empty": "No backups stored.\nFolder: {folder}",
+    "settings.backups_target": "Backups to remove",
+    "settings.backups_all_option": "All backups ({size})",
+    "settings.backups_none_option": "No backups",
+    "settings.backups_unknown_game": "{name} (not in library)",
+    "settings.backups_item": "{name} ({size})",
+    "settings.backups_item_nwjs": "{name} · NW.js ({size})",
+    "settings.remove_backups": "Remove backups",
+    "settings.open_backups": "Open backups folder",
+    "settings.backups_confirm_title": "Remove backups",
+    "settings.backups_confirm_all": (
+        "Remove all {count} backup(s) ({size})?\n\n"
+        "Saved original files (such as NW.js runtimes, ReShade.ini, and plugin backups) "
+        "will be permanently deleted and cannot be restored later."
+    ),
+    "settings.backups_confirm_single": (
+        "Remove backups for “{name}”?\n\n"
+        "Saved original files (such as NW.js runtime, ReShade.ini, and plugin backups) "
+        "for this entry will be permanently deleted and cannot be restored later."
+    ),
+    "settings.backups_removing": "Removing backups...",
+    "settings.backups_removed": "Removed {count} backup(s) ({size} freed).",
+    "settings.backups_partial": "Removed {count} backup(s) ({size} freed), with {errors} error(s).",
+    "settings.backups_remove_failed_title": "Could not remove some backups",
+    "settings.backups_remove_failed_body": (
+        "Some backup files could not be removed "
+        "(make sure no game or Explorer window is using them):\n\n{errors}"
+    ),
     "settings.download_in_progress_title": "Download in progress",
     "settings.download_in_progress_body": "Wait for the download to finish before closing.",
     # -- anime4k variants ------------------------------------------------
@@ -1247,6 +1277,36 @@ _PT_BR: dict[str, str] = {
     "settings.urm_ready": "Universal Ren'Py Mod {version} pronto no cache.",
     "settings.urm_download_failed_title": "Falha no download do Universal Ren'Py Mod",
     "settings.pruned": "Removidas: {items}",
+    "settings.backups_card": "Backups",
+    "settings.backups_present": "{count} backup(s), {files} arquivo(s) ({size}).\nPasta: {folder}",
+    "settings.backups_empty": "Nenhum backup armazenado.\nPasta: {folder}",
+    "settings.backups_target": "Backups para remover",
+    "settings.backups_all_option": "Todos os backups ({size})",
+    "settings.backups_none_option": "Sem backups",
+    "settings.backups_unknown_game": "{name} (fora da biblioteca)",
+    "settings.backups_item": "{name} ({size})",
+    "settings.backups_item_nwjs": "{name} · NW.js ({size})",
+    "settings.remove_backups": "Remover backups",
+    "settings.open_backups": "Abrir pasta de backups",
+    "settings.backups_confirm_title": "Remover backups",
+    "settings.backups_confirm_all": (
+        "Remover todos os {count} backup(s) ({size})?\n\n"
+        "Os arquivos originais salvos (como runtimes do NW.js, ReShade.ini e backups de plugins) "
+        "serão apagados permanentemente e não poderão ser restaurados depois."
+    ),
+    "settings.backups_confirm_single": (
+        "Remover os backups de “{name}”?\n\n"
+        "Os arquivos originais salvos (como runtime do NW.js, ReShade.ini e backups de plugins) "
+        "desta entrada serão apagados permanentemente e não poderão ser restaurados depois."
+    ),
+    "settings.backups_removing": "Removendo backups...",
+    "settings.backups_removed": "Removido(s) {count} backup(s) ({size} liberados).",
+    "settings.backups_partial": "Removido(s) {count} backup(s) ({size} liberados), com {errors} erro(s).",
+    "settings.backups_remove_failed_title": "Não foi possível remover alguns backups",
+    "settings.backups_remove_failed_body": (
+        "Alguns arquivos de backup não puderam ser removidos "
+        "(verifique se nenhum jogo ou janela do Explorer está usando esses arquivos):\n\n{errors}"
+    ),
     "settings.download_in_progress_title": "Download em andamento",
     "settings.download_in_progress_body": "Aguarde o download terminar antes de fechar.",
     # -- anime4k variants ------------------------------------------------

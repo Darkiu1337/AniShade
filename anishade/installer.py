@@ -5,6 +5,10 @@ from __future__ import annotations
 import configparser
 import io
 import json
+import os
+import shutil
+import stat
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -1367,3 +1371,178 @@ def restore_nwjs(store: Store, game: Game, status=None) -> list[str]:
     except (InstallError, reshade.ReshadeError):
         pass
     return restored
+
+
+# ---------------------------------------------------------------------------
+# backup management
+# ---------------------------------------------------------------------------
+
+@dataclass
+class BackupEntry:
+    key: str
+    path: Path
+    is_dir: bool
+    file_count: int
+    total_bytes: int
+    has_nwjs: bool = False
+
+
+@dataclass
+class BackupSummary:
+    entries: list[BackupEntry] = field(default_factory=list)
+    total_files: int = 0
+    total_bytes: int = 0
+
+
+@dataclass
+class BackupRemovalResult:
+    removed_entries: list[str] = field(default_factory=list)
+    removed_files: int = 0
+    freed_bytes: int = 0
+    errors: list[str] = field(default_factory=list)
+
+
+def format_size(num_bytes: int) -> str:
+    """Format a byte count into a human-readable size string."""
+    size = max(0, int(num_bytes))
+    if size < 1024:
+        return f"{size} B"
+    if size < 1024**2:
+        return f"{size / 1024:.1f} KB"
+    if size < 1024**3:
+        return f"{size / (1024**2):.1f} MB"
+    return f"{size / (1024**3):.2f} GB"
+
+
+def _measure_backup_path(path: Path) -> tuple[int, int]:
+    """Return ``(file_count, total_bytes)`` for a single backup file or directory."""
+    if path.is_symlink() or path.is_file():
+        try:
+            return 1, path.lstat().st_size if path.is_symlink() else path.stat().st_size
+        except OSError:
+            return 1, 0
+    if not path.is_dir():
+        return 0, 0
+    files = 0
+    total = 0
+    for root, _dirs, filenames in os.walk(winapi.long_path(path), followlinks=False):
+        for filename in filenames:
+            files += 1
+            try:
+                total += os.lstat(os.path.join(root, filename)).st_size
+            except OSError:
+                pass
+    return files, total
+
+
+def inspect_backups() -> BackupSummary:
+    """Inspect all entries stored inside ``paths.BACKUP_DIR``."""
+    root = paths.BACKUP_DIR
+    if not root.is_dir():
+        return BackupSummary()
+
+    entries: list[BackupEntry] = []
+    total_files = 0
+    total_bytes = 0
+    try:
+        children = list(root.iterdir())
+    except OSError:
+        return BackupSummary()
+
+    for child in children:
+        is_dir = child.is_dir() and not child.is_symlink()
+        files, size = _measure_backup_path(child)
+        has_nwjs = is_dir and (child / "nwjs_original").is_dir()
+        entries.append(
+            BackupEntry(
+                key=child.name,
+                path=child,
+                is_dir=is_dir,
+                file_count=files,
+                total_bytes=size,
+                has_nwjs=has_nwjs,
+            )
+        )
+        total_files += files
+        total_bytes += size
+
+    entries.sort(key=lambda item: (-item.total_bytes, -item.file_count, item.key.casefold()))
+    return BackupSummary(entries=entries, total_files=total_files, total_bytes=total_bytes)
+
+
+def _remove_backup_target(target: Path) -> list[str]:
+    errors: list[str] = []
+    if target.is_symlink() or target.is_file():
+        try:
+            target.unlink()
+        except OSError:
+            try:
+                os.chmod(winapi.long_path(target), stat.S_IWRITE)
+                target.unlink()
+            except OSError as exc:
+                errors.append(f"{target.name}: {exc}")
+        return errors
+
+    def _handle_error(func, failed_path: str, exc_info) -> None:
+        try:
+            os.chmod(failed_path, stat.S_IWRITE)
+            func(failed_path)
+        except OSError as exc:
+            errors.append(f"{Path(failed_path).name}: {exc}")
+
+    long_target = winapi.long_path(target)
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(long_target, onexc=_handle_error)
+    else:
+        shutil.rmtree(long_target, onerror=_handle_error)
+    return errors
+
+
+def remove_backups(keys: list[str] | None = None) -> BackupRemovalResult:
+    """Remove all or selected top-level backup entries from ``paths.BACKUP_DIR``."""
+    result = BackupRemovalResult()
+    root = paths.BACKUP_DIR
+    if not root.is_dir():
+        return result
+
+    root_resolved = root.resolve()
+    if keys is None:
+        try:
+            targets = list(root.iterdir())
+        except OSError as exc:
+            result.errors.append(str(exc))
+            return result
+    else:
+        targets = []
+        seen: set[str] = set()
+        for key in keys:
+            if not key or key in seen or "/" in key or "\\" in key or key in (".", ".."):
+                continue
+            seen.add(key)
+            candidate = root / key
+            try:
+                if candidate.parent.resolve() != root_resolved:
+                    continue
+            except OSError:
+                continue
+            if candidate.exists() or candidate.is_symlink():
+                targets.append(candidate)
+
+    for target in targets:
+        before_files, before_bytes = _measure_backup_path(target)
+        errors = _remove_backup_target(target)
+        if not target.exists() and not target.is_symlink():
+            result.removed_entries.append(target.name)
+            result.removed_files += before_files
+            result.freed_bytes += before_bytes
+        else:
+            after_files, after_bytes = _measure_backup_path(target)
+            result.removed_files += max(0, before_files - after_files)
+            result.freed_bytes += max(0, before_bytes - after_bytes)
+            if errors:
+                result.errors.extend(errors)
+            else:
+                result.errors.append(target.name)
+
+    root.mkdir(parents=True, exist_ok=True)
+    return result

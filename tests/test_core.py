@@ -1872,5 +1872,144 @@ class I18nTests(unittest.TestCase):
             win.close()
 
 
+class BackupManagementTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.backup_dir = Path(self.temp.name) / "backups"
+        self.backup_dir.mkdir(parents=True, exist_ok=True)
+        patch = mock.patch.object(paths, "BACKUP_DIR", self.backup_dir)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_inspect_and_remove_single_and_all_backups(self) -> None:
+        import os
+        import stat
+
+        empty = installer.inspect_backups()
+        self.assertEqual(empty.entries, [])
+        self.assertEqual(empty.total_files, 0)
+        self.assertEqual(empty.total_bytes, 0)
+
+        nwjs_dir = self.backup_dir / "game_a111111" / "nwjs_original" / "locales"
+        nwjs_dir.mkdir(parents=True)
+        nwjs_file = nwjs_dir / "en-US.pak"
+        nwjs_file.write_bytes(b"X" * 4096)
+        os.chmod(nwjs_file, stat.S_IREAD)
+        self.addCleanup(lambda: os.chmod(nwjs_file, stat.S_IWRITE) if nwjs_file.exists() else None)
+
+        ini_dir = self.backup_dir / "game_b222222"
+        ini_dir.mkdir(parents=True)
+        (ini_dir / "ReShade.ini.20261202-120000.ini").write_bytes(b"A" * 512)
+
+        summary = installer.inspect_backups()
+        self.assertEqual(len(summary.entries), 2)
+        self.assertEqual(summary.total_files, 2)
+        self.assertEqual(summary.total_bytes, 4608)
+        self.assertEqual(summary.entries[0].key, "game_a111111")
+        self.assertTrue(summary.entries[0].has_nwjs)
+        self.assertEqual(summary.entries[1].key, "game_b222222")
+        self.assertFalse(summary.entries[1].has_nwjs)
+
+        # Path traversal keys must be ignored safely
+        outside = Path(self.temp.name) / "keep_me.txt"
+        outside.write_text("safe", encoding="utf-8")
+        traversal = installer.remove_backups(["..", "../keep_me.txt"])
+        self.assertEqual(traversal.removed_entries, [])
+        self.assertTrue(outside.is_file())
+
+        # Remove a single backup (including read-only file)
+        single = installer.remove_backups(["game_a111111"])
+        self.assertEqual(single.removed_entries, ["game_a111111"])
+        self.assertEqual(single.removed_files, 1)
+        self.assertEqual(single.freed_bytes, 4096)
+        self.assertEqual(single.errors, [])
+        self.assertFalse((self.backup_dir / "game_a111111").exists())
+        self.assertTrue((self.backup_dir / "game_b222222").is_dir())
+
+        # Remove all remaining backups
+        cleared = installer.remove_backups()
+        self.assertEqual(cleared.removed_entries, ["game_b222222"])
+        self.assertEqual(cleared.removed_files, 1)
+        self.assertEqual(cleared.freed_bytes, 512)
+        self.assertEqual(cleared.errors, [])
+        self.assertTrue(self.backup_dir.is_dir())
+        self.assertEqual(list(self.backup_dir.iterdir()), [])
+
+    def test_settings_dialog_lists_and_removes_backups(self) -> None:
+        import os
+        import time
+
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication, QMessageBox
+
+        from anishade import i18n
+        from anishade.store import Game, Settings
+        from anishade.ui.settings_dialog import SettingsDialog
+
+        i18n.set_language("en")
+        app = QApplication.instance() or QApplication([])
+        self.assertIsNotNone(app)
+
+        known_game = Game(id="aaa111222333", name="My RPG Game", exe=str(Path(self.temp.name) / "Game.exe"))
+        store = StoreStub()
+        store.settings = Settings()
+        store.games = [known_game]
+        store.sorted_games = lambda: [known_game]
+        store.save_settings = lambda: None
+        store.get = lambda gid: known_game if gid == known_game.id else None
+
+        nw_backup = self.backup_dir / known_game.id / "nwjs_original"
+        nw_backup.mkdir(parents=True)
+        (nw_backup / "nw.dll").write_bytes(b"N" * 2048)
+
+        orphan_backup = self.backup_dir / "deadbeef0000"
+        orphan_backup.mkdir(parents=True)
+        (orphan_backup / "ReShade.ini.20261202-000000.ini").write_bytes(b"R" * 256)
+
+        dlg = SettingsDialog(store)
+        try:
+            self.assertTrue(dlg.remove_backups_button.isEnabled())
+            self.assertTrue(dlg.backups_combo.isEnabled())
+            self.assertEqual(dlg.backups_combo.count(), 3)
+            self.assertEqual(dlg.backups_combo.itemData(0), "")
+            self.assertEqual(dlg.backups_combo.itemData(1), known_game.id)
+            self.assertIn("My RPG Game", dlg.backups_combo.itemText(1))
+            self.assertIn("NW.js", dlg.backups_combo.itemText(1))
+            self.assertEqual(dlg.backups_combo.itemData(2), "deadbeef0000")
+            self.assertIn("not in library", dlg.backups_combo.itemText(2))
+
+            def wait_for_task() -> None:
+                deadline = time.monotonic() + 5.0
+                while dlg.task is not None and time.monotonic() < deadline:
+                    app.processEvents()
+                    time.sleep(0.01)
+                app.processEvents()
+                self.assertIsNone(dlg.task)
+
+            # Remove only the known game's backup
+            dlg.backups_combo.setCurrentIndex(1)
+            with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+                dlg._remove_backups()
+                wait_for_task()
+
+            self.assertTrue(dlg.backups_changed)
+            self.assertFalse((self.backup_dir / known_game.id).exists())
+            self.assertTrue(orphan_backup.is_dir())
+            self.assertEqual(dlg.backups_combo.count(), 2)
+
+            # Remove all remaining backups (index 0)
+            dlg.backups_combo.setCurrentIndex(0)
+            with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+                dlg._remove_backups()
+                wait_for_task()
+
+            self.assertEqual(list(self.backup_dir.iterdir()), [])
+            self.assertFalse(dlg.remove_backups_button.isEnabled())
+            self.assertFalse(dlg.backups_combo.isEnabled())
+        finally:
+            dlg.close()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .. import anime4k, i18n, nwjs, paths, renpy, reshade, winapi
+from .. import anime4k, i18n, installer, nwjs, paths, renpy, reshade, winapi
 from ..i18n import tr
 from ..store import Store
 from .theme import MUTED
@@ -33,6 +33,8 @@ class SettingsDialog(QDialog):
         self.store = store
         self.settings = store.settings
         self.task = None
+        self.backups_changed = False
+        self._backup_summary = installer.BackupSummary()
         self.setWindowTitle(tr("settings.title"))
         self.setMinimumWidth(650)
         self.resize(670, 720)
@@ -53,6 +55,7 @@ class SettingsDialog(QDialog):
         body.addWidget(self._build_reshade_card())
         body.addWidget(self._build_nwjs_card())
         body.addWidget(self._build_urm_card())
+        body.addWidget(self._build_backups_card())
         body.addWidget(self._build_defaults_card())
         body.addWidget(self._build_about())
         body.addStretch(1)
@@ -70,6 +73,7 @@ class SettingsDialog(QDialog):
         self._refresh_cache_info()
         self._refresh_nwjs_cache_info()
         self._refresh_urm_cache_info()
+        self._refresh_backups_info()
 
     # -- cards -----------------------------------------------------------
     def _build_general_card(self) -> Card:
@@ -233,6 +237,43 @@ class SettingsDialog(QDialog):
         card.add(self.urm_progress)
         return card
 
+    def _build_backups_card(self) -> Card:
+        card = Card(tr("settings.backups_card"))
+        self.backups_label = QLabel()
+        self.backups_label.setObjectName("muted")
+        self.backups_label.setWordWrap(True)
+        card.add(self.backups_label)
+
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        label = QLabel(tr("settings.backups_target"))
+        label.setObjectName("muted")
+        self.backups_combo = QComboBox()
+        self.backups_combo.setMinimumWidth(260)
+        row.addWidget(label)
+        row.addWidget(self.backups_combo, 1)
+        card.add_layout(row)
+
+        actions = QHBoxLayout()
+        actions.setSpacing(8)
+        self.remove_backups_button = QPushButton(tr("settings.remove_backups"))
+        self.remove_backups_button.setObjectName("danger")
+        self.remove_backups_button.clicked.connect(self._remove_backups)
+        self.open_backups_button = QPushButton(tr("settings.open_backups"))
+        self.open_backups_button.setObjectName("ghost")
+        self.open_backups_button.clicked.connect(self._open_backups_folder)
+        actions.addWidget(self.remove_backups_button)
+        actions.addStretch(1)
+        actions.addWidget(self.open_backups_button)
+        card.add_layout(actions)
+
+        self.backups_status = QLabel("")
+        self.backups_status.setObjectName("muted")
+        self.backups_status.setWordWrap(True)
+        self.backups_status.hide()
+        card.add(self.backups_status)
+        return card
+
     def _build_defaults_card(self) -> Card:
         card = Card(tr("settings.defaults_card"))
         row = QHBoxLayout()
@@ -313,6 +354,9 @@ class SettingsDialog(QDialog):
         self.download_button.setEnabled(not busy)
         self.nwjs_download_button.setEnabled(not busy)
         self.urm_download_button.setEnabled(not busy)
+        has_backups = bool(self._backup_summary.entries)
+        self.remove_backups_button.setEnabled(not busy and has_backups)
+        self.backups_combo.setEnabled(not busy and has_backups)
 
     def _refresh_cache_info(self) -> None:
         cached = reshade.list_cached()
@@ -405,6 +449,135 @@ class SettingsDialog(QDialog):
                 self.urm_version_combo.setCurrentIndex(index)
         self.urm_version_combo.blockSignals(False)
         self.urm_prune_button.setEnabled(len(cached) > 1)
+
+    def _refresh_backups_info(self) -> None:
+        summary = installer.inspect_backups()
+        self._backup_summary = summary
+        if summary.entries:
+            self.backups_label.setText(
+                tr(
+                    "settings.backups_present",
+                    count=len(summary.entries),
+                    files=summary.total_files,
+                    size=installer.format_size(summary.total_bytes),
+                    folder=paths.BACKUP_DIR,
+                )
+            )
+        else:
+            self.backups_label.setText(tr("settings.backups_empty", folder=paths.BACKUP_DIR))
+
+        current = self.backups_combo.currentData()
+        self.backups_combo.blockSignals(True)
+        self.backups_combo.clear()
+        if summary.entries:
+            self.backups_combo.addItem(
+                tr("settings.backups_all_option", size=installer.format_size(summary.total_bytes)),
+                "",
+            )
+            for entry in summary.entries:
+                game = self.store.get(entry.key)
+                display = game.name if game else tr("settings.backups_unknown_game", name=entry.key)
+                size_text = installer.format_size(entry.total_bytes)
+                if entry.has_nwjs:
+                    label = tr("settings.backups_item_nwjs", name=display, size=size_text)
+                else:
+                    label = tr("settings.backups_item", name=display, size=size_text)
+                self.backups_combo.addItem(label, entry.key)
+            if current:
+                index = self.backups_combo.findData(current)
+                if index >= 0:
+                    self.backups_combo.setCurrentIndex(index)
+        else:
+            self.backups_combo.addItem(tr("settings.backups_none_option"), "")
+        self.backups_combo.blockSignals(False)
+
+        has_backups = bool(summary.entries)
+        can_interact = self.task is None and has_backups
+        self.backups_combo.setEnabled(can_interact)
+        self.remove_backups_button.setEnabled(can_interact)
+
+    def _open_backups_folder(self) -> None:
+        paths.BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+        winapi.open_folder(paths.BACKUP_DIR)
+
+    def _remove_backups(self) -> None:
+        if self.task is not None or not self._backup_summary.entries:
+            return
+        selected_key = self.backups_combo.currentData() or ""
+        if not selected_key:
+            body = tr(
+                "settings.backups_confirm_all",
+                count=len(self._backup_summary.entries),
+                size=installer.format_size(self._backup_summary.total_bytes),
+            )
+        else:
+            body = tr("settings.backups_confirm_single", name=self.backups_combo.currentText())
+
+        confirm = QMessageBox.question(
+            self,
+            tr("settings.backups_confirm_title"),
+            body,
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if confirm != QMessageBox.Yes:
+            return
+
+        keys = None if not selected_key else [selected_key]
+        self._set_downloading(True)
+        self.backups_status.show()
+        self.backups_status.setText(tr("settings.backups_removing"))
+
+        def task_body(_log, _progress):
+            return installer.remove_backups(keys)
+
+        def on_result(result: installer.BackupRemovalResult) -> None:
+            self.task = None
+            if result.removed_entries or result.removed_files:
+                self.backups_changed = True
+            self._refresh_backups_info()
+            self._set_downloading(False)
+            freed = installer.format_size(result.freed_bytes)
+            self.backups_status.show()
+            if result.errors:
+                self.backups_status.setText(
+                    tr(
+                        "settings.backups_partial",
+                        count=len(result.removed_entries),
+                        size=freed,
+                        errors=len(result.errors),
+                    )
+                )
+                QMessageBox.warning(
+                    self,
+                    tr("settings.backups_remove_failed_title"),
+                    tr(
+                        "settings.backups_remove_failed_body",
+                        errors="\n".join(result.errors[:10]),
+                    ),
+                )
+            else:
+                self.backups_status.setText(
+                    tr("settings.backups_removed", count=len(result.removed_entries), size=freed)
+                )
+
+        def on_error(message: str, trace: str, error: object | None = None) -> None:
+            self.task = None
+            self._refresh_backups_info()
+            self._set_downloading(False)
+            self.backups_status.show()
+            self.backups_status.setText(tr("settings.download_failed", message=message))
+            box = QMessageBox(
+                QMessageBox.Critical,
+                tr("settings.backups_remove_failed_title"),
+                message,
+                QMessageBox.Ok,
+                self,
+            )
+            box.setDetailedText(trace)
+            box.exec()
+
+        self.task = run_task(task_body, lambda *_: None, lambda *_: None, on_result, on_error)
 
     def _download(self) -> None:
         if self.task is not None:

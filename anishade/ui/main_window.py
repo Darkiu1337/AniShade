@@ -2092,6 +2092,8 @@ class MainWindow(QMainWindow):
                 self._load_game(self.current_game)
             self.banner.setVisible(not reshade.list_cached())
             self._log(tr("log.settings_saved"))
+        elif dialog.backups_changed and self.current_game is not None:
+            self._refresh_rpgmaker_card()
 
     # ------------------------------------------------------------------
     # window events
